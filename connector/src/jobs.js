@@ -1,0 +1,62 @@
+// Tarefas periodicas: comandos do CRM, lembretes de follow-up, pos-venda e atualizacao de configuracoes.
+import { sb, ctx, loadSettings, loadBlocklist, loadFlows, isContactBlocked, notifyMembers } from './db.js';
+import { log } from './log.js';
+import { restartWA, logoutWA } from './wa.js';
+import { startRun } from './flows.js';
+import { readLocal, writeLocal } from './status.js';
+import { nowIso } from './util.js';
+
+// ----- comandos enviados pelo CRM (botoes "Reiniciar conexao" / "Desconectar")
+let cmdBusy = false;
+export async function processCommands() {
+  if (cmdBusy) return;
+  cmdBusy = true;
+  try {
+    const { data } = await sb.from('crm_connector_commands').select('*').eq('org_id', ctx.orgId).is('done_at', null).order('created_at');
+    for (const c of data || []) {
+      const old = Date.now() - new Date(c.created_at).getTime() > 10 * 60_000;
+      await sb.from('crm_connector_commands').update({ done_at: nowIso(), result: old ? 'expirado' : 'ok' }).eq('id', c.id);
+      if (old) continue;
+      log.info(`Comando do CRM: ${c.command}`);
+      if (c.command === 'restart') await restartWA();
+      else if (c.command === 'logout') await logoutWA();
+      else await sb.from('crm_connector_commands').update({ result: 'comando desconhecido' }).eq('id', c.id);
+    }
+  } catch (e) {
+    log.warn('Comandos:', e.message);
+  } finally { cmdBusy = false; }
+}
+
+// ----- lembretes de follow-up (tarefas vencidas -> sino do CRM)
+export async function processReminders() {
+  const { data, error } = await sb.from('crm_tasks').select('*').eq('org_id', ctx.orgId).eq('done', false)
+    .is('reminded_at', null).lte('due_at', nowIso()).limit(50);
+  if (error) return log.warn('Lembretes:', error.message);
+  for (const t of data || []) {
+    await sb.from('crm_tasks').update({ reminded_at: nowIso() }).eq('id', t.id);
+    if (t.contact_id && (await isContactBlocked(t.contact_id))) continue; // LIXO: nenhum follow-up
+    await notifyMembers(`⏰ Lembrete: ${t.title}`, '/tarefas', t.assignee_id || t.created_by || null);
+    log.info(`Lembrete enviado: ${t.title}`);
+  }
+}
+
+// ----- pos-venda: fluxo com system_key "post_sale" comeca a cada venda registrada
+export async function processSales() {
+  const local = readLocal();
+  if (!local.lastSaleAt) { writeLocal({ lastSaleAt: nowIso() }); return; }
+  const { data, error } = await sb.from('crm_sales').select('*').eq('org_id', ctx.orgId).gt('created_at', local.lastSaleAt).order('created_at').limit(50);
+  if (error) return log.warn('Vendas:', error.message);
+  if (!data?.length) return;
+  const flow = [...ctx.flows.values()].find((f) => f.system_key === 'post_sale' && f.active);
+  for (const sale of data) {
+    writeLocal({ lastSaleAt: sale.created_at });
+    if (!flow || !sale.contact_id) continue;
+    log.info(`Venda registrada: iniciando pos-venda para o contato ${sale.contact_id.slice(0, 8)}`);
+    await startRun({ flowId: flow.id, contactId: sale.contact_id, conversationId: sale.conversation_id || null, origin: 'post_sale' });
+  }
+}
+
+// ----- recarrega configuracoes, lista negra e fluxos
+export async function refreshCaches() {
+  await Promise.all([loadSettings(), loadBlocklist(), loadFlows()]);
+}

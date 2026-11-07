@@ -1,0 +1,11 @@
+# Segredos e sessao do WhatsApp - NUNCA vao para o backup
+.env
+connector/.env
+connector/auth/
+connector/auth_info*/
+
+# Dependencias e temporarios
+node_modules/
+connector/tmp/
+connector/logs/
+*.log
