@@ -11,6 +11,20 @@ O QR aparece no CRM em **Conector do PC**. Se a janela fechar, o CRM mostra "PC 
 - `connector/auth/` → é a sessão do WhatsApp. Se perder, basta escanear o QR de novo.
 - `connector/node_modules/` → reinstalado sozinho pelo `iniciar-conector.bat`.
 
+## Backup
+Dê dois cliques em **fazer-backup.bat** sempre que algo mudar: ele grava as mudanças e envia para o GitHub privado.
+
+Configurar o GitHub (uma vez só):
+1. Em github.com → **New repository** → nome `arvantek-crm` → marque **Private** → **Create repository** (sem README).
+2. No PowerShell, dentro de `Documentos\arvantek-crm`:
+   ```
+   git remote add origin https://github.com/SEU-USUARIO/arvantek-crm.git
+   git push -u origin main
+   ```
+   Uma janela de login do GitHub abre na primeira vez.
+
+Guarde o conteúdo do `connector/.env` num gerenciador de senhas (ou num arquivo protegido no OneDrive Cofre Pessoal), nunca no GitHub.
+
 ## Restaurar num PC novo
 1. Instale o Node.js LTS (nodejs.org) e o Git (git-scm.com).
 2. Baixe o projeto: `git clone https://github.com/SEU-USUARIO/arvantek-crm.git`
