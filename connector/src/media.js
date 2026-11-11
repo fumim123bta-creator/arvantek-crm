@@ -51,7 +51,37 @@ export async function toVoiceNote(input) {
   const buffer = await convertCached('ptt-v1', input, 'ogg', (i, o) => [
     '-i', i, '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k', '-application', 'voip', '-f', 'ogg', o,
   ]);
-  return { buffer, seconds: oggSeconds(buffer) };
+  return { buffer, seconds: oggSeconds(buffer), waveform: await waveformOf(buffer) };
+}
+
+/** As "ondinhas" da nota de voz: 64 barras de 0 a 100, calculadas do proprio audio. */
+async function waveformOf(oggBuffer) {
+  try {
+    const pcm = await new Promise((resolve, reject) => {
+      const p = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'], { windowsHide: true });
+      const chunks = [];
+      p.stdout.on('data', (d) => chunks.push(d));
+      p.on('error', reject);
+      p.on('close', (code) => (code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(`ffmpeg waveform (${code})`))));
+      p.stdin.on('error', () => {});
+      p.stdin.end(oggBuffer);
+    });
+    const samples = Math.floor(pcm.length / 2);
+    if (!samples) return undefined;
+    const bars = 64;
+    const block = Math.max(1, Math.floor(samples / bars));
+    const levels = [];
+    for (let b = 0; b < bars; b++) {
+      let sum = 0;
+      const start = b * block, end = Math.min(samples, start + block);
+      for (let i = start; i < end; i++) sum += Math.abs(pcm.readInt16LE(i * 2));
+      levels.push(end > start ? sum / (end - start) : 0);
+    }
+    const max = Math.max(...levels) || 1;
+    return new Uint8Array(levels.map((v) => Math.floor((v / max) * 100)));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Imagem -> figurinha WEBP 512x512 com fundo transparente. */

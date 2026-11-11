@@ -35,9 +35,21 @@ function remember(id, message) {
   }
 }
 
-export async function startWA() {
+let startLock = Promise.resolve();
+let lastEventAt = Date.now();
+/** Uma conexao por vez: pedidos seguidos de reinicio entram em fila em vez de abrir dois sockets. */
+export function startWA() {
+  const run = startLock.catch(() => {}).then(startWAInner);
+  startLock = run;
+  return run;
+}
+
+async function startWAInner() {
   clearTimeout(reconnectTimer);
   const gen = ++generation;
+  if (sock) { try { sock.end(undefined); } catch { /* ignora */ } sock = null; }
+  connected = false;
+  lastEventAt = Date.now();
   fs.mkdirSync(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   let version;
@@ -60,6 +72,7 @@ export async function startWA() {
 
   s.ev.on('connection.update', async (u) => {
     if (gen !== generation) return;
+    lastEventAt = Date.now();
     const { connection, lastDisconnect, qr } = u;
     if (qr) {
       const dataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 300 });
@@ -126,10 +139,17 @@ function scheduleReconnect(ms) {
 }
 
 export async function restartWA() {
-  try { sock?.end?.(undefined); } catch { /* ignora */ }
-  connected = false;
   await startWA();
 }
+
+/** Vigia: se ficar mais de 90 s "abrindo a conexao" sem QR nem conexao, reinicia sozinho. */
+setInterval(() => {
+  if (!connected && Date.now() - lastEventAt > 90_000) {
+    log.warn('Conexao travada sem QR: reiniciando sozinho...');
+    lastEventAt = Date.now();
+    startWA().catch((e) => log.error('Vigia:', e));
+  }
+}, 30_000).unref();
 
 export async function logoutWA() {
   try { await sock?.logout(); } catch (e) {

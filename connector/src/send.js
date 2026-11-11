@@ -14,8 +14,11 @@ export async function buildContent(kind, { text = '', media = null, caption = ''
   const mime = media.mime || 'application/octet-stream';
   switch (kind) {
     case 'audio': {
-      const { buffer, seconds } = await toVoiceNote(raw);
-      return { audio: buffer, mimetype: 'audio/ogg; codecs=opus', ptt: true, ...(seconds ? { seconds } : {}) };
+      const { buffer, seconds, waveform } = await toVoiceNote(raw);
+      return {
+        audio: buffer, mimetype: 'audio/ogg; codecs=opus', ptt: true,
+        ...(seconds ? { seconds } : {}), ...(waveform ? { waveform } : {}),
+      };
     }
     case 'sticker':
       return { sticker: await toSticker(raw) };

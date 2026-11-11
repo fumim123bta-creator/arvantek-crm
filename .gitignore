@@ -9,3 +9,4 @@ node_modules/
 connector/tmp/
 connector/logs/
 *.log
+connector/auth-*/
