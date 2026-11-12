@@ -5,7 +5,8 @@ import QRCode from 'qrcode';
 import makeWASocket, {
   useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers,
 } from 'baileys';
-import { AUTH_DIR } from './config.js';
+import path from 'node:path';
+import { AUTH_DIR, LOG_DIR } from './config.js';
 import { ctx } from './db.js';
 import { log } from './log.js';
 import { setStatus, setInstance, getSentToday, countSent, setLimitWarning } from './status.js';
@@ -16,6 +17,7 @@ let connected = false;
 let generation = 0;
 let reconnectTimer = null;
 let backoff = 2000;
+let refusals = 0;
 const handlers = {};
 const ownSent = new Set();         // ids das mensagens enviadas por este conector
 const msgCache = new Map();        // para reenvio (getMessage)
@@ -35,6 +37,7 @@ function remember(id, message) {
   }
 }
 
+const waLogger = pino({ level: 'debug' }, pino.destination({ dest: path.join(LOG_DIR, `baileys-${new Date().toISOString().slice(0, 10)}.log`), mkdir: true, sync: false }));
 let startLock = Promise.resolve();
 let lastEventAt = Date.now();
 /** Uma conexao por vez: pedidos seguidos de reinicio entram em fila em vez de abrir dois sockets. */
@@ -53,13 +56,15 @@ async function startWAInner() {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   let version;
-  try { ({ version } = await fetchLatestBaileysVersion()); } catch { /* usa a versao embutida */ }
+  try {
+    ({ version } = await Promise.race([fetchLatestBaileysVersion(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000))]));
+  } catch { /* usa a versao embutida */ }
 
   await setStatus({ state: 'connecting', qr: null, error: null });
   const s = makeWASocket({
     ...(version ? { version } : {}),
     auth: state,
-    logger: pino({ level: 'silent' }),
+    logger: waLogger,
     browser: Browsers.windows('Desktop'),
     markOnlineOnConnect: false,
     syncFullHistory: false,
@@ -72,8 +77,8 @@ async function startWAInner() {
 
   s.ev.on('connection.update', async (u) => {
     if (gen !== generation) return;
-    lastEventAt = Date.now();
     const { connection, lastDisconnect, qr } = u;
+    if (qr || connection === 'open' || connection === 'close') lastEventAt = Date.now();
     if (qr) {
       const dataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 300 });
       log.info('QR Code novo: abra o CRM > Conector do PC e escaneie com o WhatsApp do celular.');
@@ -82,6 +87,7 @@ async function startWAInner() {
     if (connection === 'open') {
       connected = true;
       backoff = 2000;
+      refusals = 0;
       const phone = String(s.user?.id || '').split(':')[0].split('@')[0];
       const name = s.user?.name || s.user?.verifiedName || null;
       log.info(`WhatsApp CONECTADO: ${phone} (${name || 'sem nome'})`);
@@ -95,7 +101,7 @@ async function startWAInner() {
       const reason = DisconnectReason[code] || code || 'desconhecido';
       if (code === DisconnectReason.loggedOut) {
         log.warn('Numero DESCONECTADO (saiu pelo celular ou pelo CRM). Gerando QR novo...');
-        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+        archiveSession();
         await setStatus({ state: 'logged_out', qr: null, phone: null, push_name: null, error: 'Numero desconectado' });
         await setInstance({ status: 'disconnected', status_note: 'Desconectado' });
         scheduleReconnect(3000);
@@ -108,11 +114,25 @@ async function startWAInner() {
         // normal logo depois de escanear o QR
         log.info('Finalizando a conexao apos o QR...');
         scheduleReconnect(500);
-      } else if (!state.creds?.registered) {
-        // QR expirou sem ser lido: gera outro na hora, sem espera crescente
+      } else if (!state.creds?.me) {
+        // ainda sem numero vinculado: o QR expirou sem ser lido, gera outro na hora
         scheduleReconnect(1000);
+      } else if (code === DisconnectReason.forbidden || code === 402) {
+        refusals += 1;
+        if (refusals < 2) {
+          log.warn(`O WhatsApp recusou o login (codigo ${code}). Tentando mais uma vez...`);
+          scheduleReconnect(5000);
+        } else {
+          // numero restrito/banido: guarda a sessao e ja mostra QR novo para trocar de numero
+          log.error(`O WhatsApp RECUSOU este numero (codigo ${code}: conta restrita ou banida). Sessao guardada; QR novo no CRM para conectar outro numero.`);
+          archiveSession();
+          refusals = 0;
+          await setStatus({ state: 'logged_out', qr: null, phone: null, push_name: null, error: `Número anterior recusado pelo WhatsApp (${code}). Escaneie o QR com outro número.` });
+          await setInstance({ status: 'disconnected', status_note: `Número recusado pelo WhatsApp (${code})` });
+          scheduleReconnect(1000);
+        }
       } else {
-        log.warn(`Conexao caiu (${reason}). Reconectando em ${Math.round(backoff / 1000)} s...`);
+        log.warn(`Conexao caiu (${reason}, codigo ${code}${lastDisconnect?.error?.data ? ' ' + JSON.stringify(lastDisconnect.error.data) : ''}). Reconectando em ${Math.round(backoff / 1000)} s...`);
         await setStatus({ state: 'connecting', qr: null, error: `Reconectando (${reason})` });
         scheduleReconnect(backoff);
         backoff = Math.min(backoff * 2, 60_000);
@@ -151,11 +171,29 @@ setInterval(() => {
   }
 }, 30_000).unref();
 
+/** Desconectar pelo CRM: sai do WhatsApp se estiver conectado; se nao estiver, so guarda a sessao e mostra QR novo. */
 export async function logoutWA() {
-  try { await sock?.logout(); } catch (e) {
-    log.warn('logout:', e.message);
+  if (isConnected()) {
+    try { await sock.logout(); return; } catch (e) { log.warn('logout:', e.message); }
+  }
+  archiveSession();
+  await setStatus({ state: 'logged_out', qr: null, phone: null, push_name: null, error: null });
+  await setInstance({ status: 'disconnected', status_note: 'Desconectado' });
+  await restartWA();
+}
+
+/** Nunca apaga a sessao: move para connector/auth-antigo-AAAAMMDD-HHMM (fora do backup). */
+function archiveSession() {
+  try {
+    if (!fs.existsSync(AUTH_DIR)) return;
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const dest = `${AUTH_DIR}-antigo-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    fs.renameSync(AUTH_DIR, dest);
+    log.info(`Sessao anterior guardada em ${path.basename(dest)}`);
+  } catch (e) {
+    log.warn('Guardar sessao:', e.message);
     fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-    await restartWA();
   }
 }
 

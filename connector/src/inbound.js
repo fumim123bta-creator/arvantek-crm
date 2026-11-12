@@ -5,6 +5,9 @@ import {
   normalizeMessageContent, getContentType, downloadMediaMessage,
 } from 'baileys';
 import pino from 'pino';
+import fs from 'node:fs';
+import path from 'node:path';
+import { TMP_DIR } from './config.js';
 import { sb, ctx, must, isBlockedPhone, registerBlockedAttempt } from './db.js';
 import { log } from './log.js';
 import { getSock, wasSentByMe, jidForContact, showPresence, sendRaw, withChatLock } from './wa.js';
@@ -64,23 +67,57 @@ function extractText(content, ctype) {
   }
 }
 
-function adFrom(content, ctype) {
-  const ci = content[ctype]?.contextInfo;
-  const ad = ci?.externalAdReply;
-  if (!ad && !ci?.ctwaClid) return null;
-  const toStr = (v) => (v == null ? undefined : Buffer.isBuffer(v) || v instanceof Uint8Array ? Buffer.from(v).toString('base64') : String(v));
-  return {
-    title: ad?.title || undefined,
-    body: ad?.body || undefined,
-    sourceId: ad?.sourceId || undefined,
-    sourceUrl: ad?.sourceUrl || undefined,
-    sourceType: ad?.sourceType || undefined,
-    mediaUrl: ad?.mediaUrl || undefined,
-    thumbnailUrl: ad?.thumbnailUrl || undefined,
-    ctwaClid: toStr(ad?.ctwaClid || ci?.ctwaClid),
-    conversionSource: ci?.conversionSource || ci?.entryPointConversionSource || undefined,
-    at: nowIso(),
-  };
+/** Procura o contextInfo em qualquer parte da mensagem (o WhatsApp muda o lugar conforme o tipo). */
+function findContextInfos(obj, out = [], depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 6 || Buffer.isBuffer(obj) || obj instanceof Uint8Array) return out;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === 'contextInfo' && v && typeof v === 'object') out.push(v);
+    else if (v && typeof v === 'object') findContextInfos(v, out, depth + 1);
+  }
+  return out;
+}
+
+const b64 = (v) => (v == null ? undefined : Buffer.isBuffer(v) || v instanceof Uint8Array ? Buffer.from(v).toString('base64') : String(v));
+
+/** Dados do anuncio (clique para o WhatsApp): externalAdReply/ctwaClid e os campos novos (ctwaPayload, origem da conversao). */
+function adFrom(message) {
+  for (const ci of findContextInfos(message)) {
+    const ad = ci.externalAdReply;
+    const src = ci.entryPointConversionSource || ci.conversionSource;
+    const hasAd = !!(ad && (ad.ctwaClid || ad.sourceId || ad.sourceUrl || ad.showAdAttribution))
+      || !!ci.ctwaPayload || !!ci.ctwaSignals || /ctwa|ads|fb_ad/i.test(String(src || ''));
+    if (!hasAd) continue;
+    return {
+      title: ad?.title || undefined,
+      body: ad?.body || undefined,
+      sourceId: ad?.sourceId || undefined,
+      sourceUrl: ad?.sourceUrl || undefined,
+      sourceType: ad?.sourceType || undefined,
+      sourceApp: ad?.sourceApp || ci.entryPointConversionApp || undefined,
+      mediaUrl: ad?.mediaUrl || undefined,
+      thumbnailUrl: ad?.thumbnailUrl || undefined,
+      ref: ad?.ref || undefined,
+      ctwaClid: b64(ad?.ctwaClid),
+      ctwaPayload: b64(ci.ctwaPayload),
+      ctwaSignals: b64(ci.ctwaSignals),
+      conversionSource: src || undefined,
+      conversionData: b64(ci.conversionData),
+      at: nowIso(),
+    };
+  }
+  return null;
+}
+
+/** Diagnostico: guarda (so neste notebook) a 1a mensagem de leads novos, para conferir os dados de anuncio. */
+function saveSample(m) {
+  try {
+    const dir = path.join(TMP_DIR, 'amostras-anuncio');
+    fs.mkdirSync(dir, { recursive: true });
+    const json = JSON.stringify(m, (k, v) => (k === 'thumbnail' || k === 'jpegThumbnail' ? '[imagem]' : v && v.type === 'Buffer' && Array.isArray(v.data) ? Buffer.from(v.data).toString('base64') : v), 2);
+    fs.writeFileSync(path.join(dir, `${Date.now()}-${m.key.id}.json`), json);
+    const files = fs.readdirSync(dir).sort();
+    for (const old of files.slice(0, Math.max(0, files.length - 30))) fs.rmSync(path.join(dir, old), { force: true });
+  } catch { /* diagnostico e opcional */ }
 }
 
 async function resolvePhone(m, jid) {
@@ -158,9 +195,10 @@ async function handleOne(m, type) {
   // 1) LISTA NEGRA - antes de tudo
   const blocked = await liveBlocked(digits, jid);
 
-  const ad = fromMe ? null : adFrom(content, ctype);
+  const ad = fromMe ? null : adFrom(m.message);
   const { contact, isNew } = await findOrCreateContact({ digits, jid, pushName: m.pushName, fromMe, blocked, ad });
   const conv = await findOrCreateConversation(contact.id);
+  if (isNew && !fromMe) saveSample(m);
   const isBlocked = blocked || contact.trash;
 
   // 3) mensagem + midia
