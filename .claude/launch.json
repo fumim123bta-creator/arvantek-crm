@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "crm-local",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\b1e6680ccb7abbba\\491b8d4e-a336-4f5b-ab20-8075cf519249\\scratchpad\\servidor.mjs",
+        "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\b1e6680ccb7abbba\\491b8d4e-a336-4f5b-ab20-8075cf519249\\scratchpad\\www"
+      ],
+      "port": 5178
+    }
+  ]
+}
