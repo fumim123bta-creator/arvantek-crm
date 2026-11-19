@@ -14,6 +14,7 @@ import { getSock, wasSentByMe, jidForContact, showPresence, sendRaw, withChatLoc
 import { uploadToStorage, extFor } from './media.js';
 import { recordAgentMessage } from './send.js';
 import { onLeadMessage, startRun, pauseRunsForContact } from './flows.js';
+import * as behavior from './behavior.js';
 import { phoneKey, phoneVariants, formatPhone, norm, renderVars, localClock, timeToMin, nowIso } from './util.js';
 
 const silent = pino({ level: 'silent' });
@@ -230,6 +231,7 @@ async function handleOne(m, type) {
     await sb.from('crm_conversations').update({ last_message_at: at }).eq('id', conv.id);
     // Voce respondeu pelo celular: pausa o fluxo deste lead
     await pauseRunsForContact(contact.id);
+    await behavior.onAgentMessage(contact.id, conv.id, body).catch((e) => log.warn('comportamento:', e.message));
     return;
   }
   await sb.from('crm_conversations').update({
@@ -242,6 +244,11 @@ async function handleOne(m, type) {
     log.info(`LISTA NEGRA: mensagem de ${contact.phone || jid} registrada; nenhuma automacao disparada.`);
     return;
   }
+  // comportamento: etapa inicial, contador de retornos e primeira foto
+  try {
+    await behavior.onLeadMessage(contact, conv.id, isNew ? null : conv.last_contact_message_at);
+    if (isNew) await behavior.firstPhotoCheck(contact.id);
+  } catch (e) { log.warn('comportamento:', e.message); }
   log.info(`Recebida de ${contact.name} (${contact.phone || jid})${ad ? ' [ANUNCIO]' : ''}: ${(body || `[${mediaType}]`).slice(0, 60)}`);
   if (!fresh) return;
 

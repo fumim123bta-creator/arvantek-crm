@@ -5,6 +5,8 @@ import { restartWA, logoutWA } from './wa.js';
 import { startRun } from './flows.js';
 import { readLocal, writeLocal } from './status.js';
 import { nowIso } from './util.js';
+import { onSale, loadBehaviorConfig, buildDailyReport } from './behavior.js';
+import { localDate } from './util.js';
 
 // ----- comandos enviados pelo CRM (botoes "Reiniciar conexao" / "Desconectar")
 let cmdBusy = false;
@@ -20,6 +22,12 @@ export async function processCommands() {
       log.info(`Comando do CRM: ${c.command}`);
       if (c.command === 'restart') await restartWA();
       else if (c.command === 'logout') await logoutWA();
+      else if (c.command === 'daily_report') {
+        const day = localDate(ctx.orgTz);
+        const data = { ...(await buildDailyReport(day)), partial: true };
+        const { error } = await sb.from('crm_daily_reports').upsert({ org_id: ctx.orgId, day, data }, { onConflict: 'org_id,day' });
+        await sb.from('crm_connector_commands').update({ result: error ? `erro: ${error.message}` : 'ok' }).eq('id', c.id);
+      }
       else await sb.from('crm_connector_commands').update({ result: 'comando desconhecido' }).eq('id', c.id);
     }
   } catch (e) {
@@ -50,6 +58,7 @@ export async function processSales() {
   const flow = [...ctx.flows.values()].find((f) => f.system_key === 'post_sale' && f.active);
   for (const sale of data) {
     writeLocal({ lastSaleAt: sale.created_at });
+    await onSale(sale).catch((e) => log.warn('comportamento:', e.message));
     if (!flow || !sale.contact_id) continue;
     log.info(`Venda registrada: iniciando pos-venda para o contato ${sale.contact_id.slice(0, 8)}`);
     await startRun({ flowId: flow.id, contactId: sale.contact_id, conversationId: sale.conversation_id || null, origin: 'post_sale' });
@@ -58,5 +67,5 @@ export async function processSales() {
 
 // ----- recarrega configuracoes, lista negra e fluxos
 export async function refreshCaches() {
-  await Promise.all([loadSettings(), loadBlocklist(), loadFlows()]);
+  await Promise.all([loadSettings(), loadBlocklist(), loadFlows(), loadBehaviorConfig()]);
 }

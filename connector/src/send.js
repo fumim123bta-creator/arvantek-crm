@@ -2,6 +2,7 @@
 import { sb, ctx, must } from './db.js';
 import { downloadFromStorage, toVoiceNote, toSticker } from './media.js';
 import { nowIso } from './util.js';
+import { onAgentMessage } from './behavior.js';
 
 /**
  * kind: 'text' | 'audio' | 'image' | 'video' | 'document' | 'sticker'
@@ -55,6 +56,7 @@ export async function recordAgentMessage({ conversationId, contactId, body, kind
     status: 'sent', attempts: 1, sent_at: at, presence: presence || 'none', typing_ms: typingMs ?? null,
   });
   await touchConversation(conversationId, contactId, at);
+  await onAgentMessage(contactId, conversationId, body).catch(() => {});
   return msg.id;
 }
 

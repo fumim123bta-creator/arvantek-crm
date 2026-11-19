@@ -16,10 +16,12 @@ const { onMessages, onUpdates } = await import('./inbound.js');
 const { processOutbox, handleRow } = await import('./outbox.js');
 const { schedulerTick, processRun } = await import('./flows.js');
 const { processCommands, processReminders, processSales, refreshCaches } = await import('./jobs.js');
+const behavior = await import('./behavior.js');
+const { processAI } = await import('./ai.js');
 
 log.info(`Conector Arvantek v${VERSION} iniciando...`);
 await loadOrg();
-await Promise.all([loadSettings(), loadBlocklist(), loadFlows()]);
+await Promise.all([loadSettings(), loadBlocklist(), loadFlows(), behavior.loadBehaviorConfig()]);
 const prev = await initCounter();
 if (prev?.last_seen && Date.now() - new Date(prev.last_seen).getTime() < 60_000) {
   log.warn('ATENCAO: outro conector deu sinal de vida ha menos de 1 minuto. Nao deixe dois ligados ao mesmo tempo.');
@@ -63,6 +65,13 @@ every(5_000, processCommands);
 every(60_000, processReminders);
 every(30_000, processSales);
 every(60_000, refreshCaches);
+// comportamento dos leads
+every(5 * 60_000, behavior.processNoReply);
+every(60_000, behavior.processPhotoChecks);      // a rodada respeita o intervalo configurado (padrão 30 min)
+every(2 * 60_000, behavior.processPixWatch);
+every(10 * 60_000, behavior.processTrash);
+every(60_000, behavior.processDailySummary);
+every(5 * 60_000, processAI);                    // só faz algo se a IA local estiver ligada
 void processCommands();
 void processSales();
 

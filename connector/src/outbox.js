@@ -5,6 +5,7 @@ import { isConnected, jidForContact, showPresence, sendRaw, withChatLock, LimitE
 import { buildContent, touchConversation } from './send.js';
 import { pauseRunsForContact } from './flows.js';
 import { nowIso } from './util.js';
+import { onAgentMessage } from './behavior.js';
 
 const inFlight = new Set();
 const retryAt = new Map();
@@ -50,6 +51,7 @@ export async function handleRow(row) {
     await sb.from('crm_messages').update({ delivery: 'sent', wa_id: waId, error: null }).eq('id', msg.id);
     await sb.from('crm_outbox').update({ status: 'sent', sent_at: at, attempts: (row.attempts || 0) + 1, error: null }).eq('id', row.id);
     await touchConversation(conv.id, contact.id, at);
+    await onAgentMessage(contact.id, conv.id, msg.body).catch(() => {});
     retryAt.delete(row.id);
     log.info(`Enviada (${row.origin}) para ${contact.name}: ${(msg.body || `[${kind}]`).slice(0, 50)}`);
   } catch (e) {

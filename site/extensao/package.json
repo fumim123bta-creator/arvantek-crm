@@ -1,0 +1,12 @@
+{
+  "name": "arvantek-crm-extensao",
+  "private": true,
+  "type": "module",
+  "description": "Extensao do CRM Arvantek (comportamento dos leads). Gera o arquivo que vai para public_html/crm/assets.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.10"
+  }
+}

@@ -5,6 +5,7 @@ import { log } from './log.js';
 import { isConnected, jidForContact, showPresence, sendRaw, withChatLock, LimitError } from './wa.js';
 import { buildContent, recordAgentMessage } from './send.js';
 import { pickDelayMs, unitMs, renderVars, norm, sleep, nowIso } from './util.js';
+import { onFlowStart } from './behavior.js';
 
 export const ACTIVE = ['running', 'waiting', 'paused'];
 const busy = new Set();                // runs sendo executados agora (1 worker por lead)
@@ -145,6 +146,7 @@ export async function processRun(runId) {
       const speed = Math.max(0.01, Number(run.speed) || 1);
 
       if (!run.node_id) {
+        await onFlowStart(run).catch((e) => log.warn('comportamento:', e.message));
         const first = edgeTarget(graph, 'start');
         if (!first) { await finish(run, 'done', 'Fluxo vazio'); break; }
         const d = flow.initial_delay ? pickDelayMs(flow.initial_delay) / speed : 0;
