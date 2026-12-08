@@ -1,18 +1,18 @@
 // Tarefas periodicas: comandos do CRM, lembretes de follow-up, pos-venda e atualizacao de configuracoes.
 import { sb, ctx, loadSettings, loadBlocklist, loadFlows, isContactBlocked, notifyMembers } from './db.js';
 import { log } from './log.js';
-import { restartWA, logoutWA } from './wa.js';
+import { sessions } from './registry.js';
 import { startRun } from './flows.js';
 import { readLocal, writeLocal } from './status.js';
 import { nowIso } from './util.js';
 import { onSale, loadBehaviorConfig, buildDailyReport } from './behavior.js';
 import { localDate } from './util.js';
 
-// ----- comandos enviados pelo CRM (botoes "Reiniciar conexao" / "Desconectar")
-let cmdBusy = false;
+// ----- comandos enviados pelo CRM (botoes "Reiniciar conexao" / "Desconectar") — roda no conector líder da conta
 export async function processCommands() {
-  if (cmdBusy) return;
-  cmdBusy = true;
+  const J = ctx.org.jobs;
+  if (J.cmdBusy) return;
+  J.cmdBusy = true;
   try {
     const { data } = await sb.from('crm_connector_commands').select('*').eq('org_id', ctx.orgId).is('done_at', null).order('created_at');
     for (const c of data || []) {
@@ -20,8 +20,9 @@ export async function processCommands() {
       await sb.from('crm_connector_commands').update({ done_at: nowIso(), result: old ? 'expirado' : 'ok' }).eq('id', c.id);
       if (old) continue;
       log.info(`Comando do CRM: ${c.command}`);
-      if (c.command === 'restart') await restartWA();
-      else if (c.command === 'logout') await logoutWA();
+      const mine = [...sessions.values()].filter((s) => s.org.orgId === ctx.orgId);
+      if (c.command === 'restart') for (const s of mine) await s.start();          // reinicia os números da conta que rodam aqui
+      else if (c.command === 'logout') await ctx.sess?.logout();                   // o cartão do CRM é do número principal
       else if (c.command === 'daily_report') {
         const day = localDate(ctx.orgTz);
         const data = { ...(await buildDailyReport(day)), partial: true };
@@ -32,7 +33,7 @@ export async function processCommands() {
     }
   } catch (e) {
     log.warn('Comandos:', e.message);
-  } finally { cmdBusy = false; }
+  } finally { J.cmdBusy = false; }
 }
 
 // ----- lembretes de follow-up (tarefas vencidas -> sino do CRM)
@@ -43,7 +44,7 @@ export async function processReminders() {
   for (const t of data || []) {
     await sb.from('crm_tasks').update({ reminded_at: nowIso() }).eq('id', t.id);
     if (t.contact_id && (await isContactBlocked(t.contact_id))) continue; // LIXO: nenhum follow-up
-    await notifyMembers(`⏰ Lembrete: ${t.title}`, '/tarefas', t.assignee_id || t.created_by || null);
+    await notifyMembers(`Lembrete: ${t.title}`, '/tarefas', t.assignee_id || t.created_by || null);
     log.info(`Lembrete enviado: ${t.title}`);
   }
 }

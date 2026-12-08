@@ -6,6 +6,8 @@ import { isConnected, jidForContact, showPresence, sendRaw, withChatLock, LimitE
 import { buildContent, recordAgentMessage } from './send.js';
 import { pickDelayMs, unitMs, renderVars, norm, sleep, nowIso } from './util.js';
 import { onFlowStart } from './behavior.js';
+import { inSession } from './scope.js';
+import { sessionForConversation, primarySessionOf } from './registry.js';
 
 export const ACTIVE = ['running', 'waiting', 'paused'];
 const busy = new Set();                // runs sendo executados agora (1 worker por lead)
@@ -63,7 +65,7 @@ async function conversationFor(run) {
     const { data } = await sb.from('crm_conversations').select('*').eq('id', run.conversation_id).maybeSingle();
     if (data) return data;
   }
-  const { data } = await sb.from('crm_conversations').select('*').eq('contact_id', run.contact_id).order('last_message_at', { ascending: false }).limit(1).maybeSingle();
+  const { data } = await sb.from('crm_conversations').select('*').eq('contact_id', run.contact_id).eq('instance_id', ctx.instanceId).order('last_message_at', { ascending: false }).limit(1).maybeSingle();
   if (data) {
     await updateRun(run.id, { conversation_id: data.id });
     return data;
@@ -124,7 +126,17 @@ export async function pauseRunsForContact(contactId, note = 'Pausado: você resp
 }
 
 // --------------------------------------------------------------- execucao
+/** Roda o fluxo no número certo (o da conversa); se o número dela estiver em outro conector, não faz nada. */
 export async function processRun(runId) {
+  if (busy.has(runId)) return;
+  const { data: r } = await sb.from('crm_flow_runs').select('id,org_id,conversation_id').eq('id', runId).maybeSingle();
+  if (!r) return;
+  const sess = r.conversation_id ? await sessionForConversation(r.conversation_id, r.org_id) : primarySessionOf(r.org_id);
+  if (!sess) return;
+  return inSession(sess, () => processRunHere(runId));
+}
+
+async function processRunHere(runId) {
   if (busy.has(runId) || !isConnected()) return;
   busy.add(runId);
   try {
@@ -417,6 +429,12 @@ export async function handleReply(run, text) {
 /** Tempo limite do "esperar resposta"/menu/captura acabou: segue "nao respondeu". */
 async function handleTimeout(run) {
   if (busy.has(run.id)) return;
+  const sess = run.conversation_id ? await sessionForConversation(run.conversation_id, run.org_id) : primarySessionOf(run.org_id);
+  if (!sess) return;                                   // número desta conversa roda em outro conector
+  return inSession(sess, () => handleTimeoutHere(run));
+}
+
+async function handleTimeoutHere(run) {
   const flow = await getFlow(run.flow_id);
   const graph = graphOf(flow);
   const node = graph?.nodes.find((n) => n.id === run.node_id);
@@ -439,10 +457,11 @@ export async function onLeadMessage(contactId, text) {
 }
 
 // ---------------------------------------------------------------- agendador
-let ticking = false;
+/** Uma vez por conta (no contexto da conta); cada fluxo é levado para o número certo. */
 export async function schedulerTick() {
-  if (ticking || !isConnected()) return;
-  ticking = true;
+  const jobs = ctx.org.jobs;
+  if (jobs.flowTicking) return;
+  jobs.flowTicking = true;
   try {
     const now = nowIso();
     const { data: due } = await sb.from('crm_flow_runs').select('id').eq('org_id', ctx.orgId).eq('status', 'running')
@@ -453,7 +472,7 @@ export async function schedulerTick() {
     for (const r of late || []) void handleTimeout(r);
   } catch (e) {
     log.warn('Agendador:', e.message);
-  } finally { ticking = false; }
+  } finally { jobs.flowTicking = false; }
 }
 
 // --------------------------------------------------------- etapa do funil

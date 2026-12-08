@@ -61,9 +61,9 @@ function extractText(content, ctype) {
     case 'listResponseMessage': return c.title || c.singleSelectReply?.selectedRowId || '';
     case 'templateButtonReplyMessage': return c.selectedDisplayText || '';
     case 'locationMessage': case 'liveLocationMessage':
-      return `📍 Localização: https://maps.google.com/?q=${c.degreesLatitude},${c.degreesLongitude}`;
-    case 'contactMessage': return `👤 Contato: ${c.displayName || ''}`;
-    case 'contactsArrayMessage': return `👤 Contatos: ${(c.contacts || []).map((x) => x.displayName).join(', ')}`;
+      return `Localização: https://maps.google.com/?q=${c.degreesLatitude},${c.degreesLongitude}`;
+    case 'contactMessage': return `Contato: ${c.displayName || ''}`;
+    case 'contactsArrayMessage': return `Contatos: ${(c.contacts || []).map((x) => x.displayName).join(', ')}`;
     default: return '';
   }
 }
@@ -168,8 +168,9 @@ async function findOrCreateContact({ digits, jid, pushName, fromMe, blocked, ad 
   return { contact: created, isNew: true };
 }
 
+/** Uma conversa por lead POR NÚMERO (o mesmo lead falando com 2 números da conta = 2 conversas). */
 async function findOrCreateConversation(contactId) {
-  const { data } = await sb.from('crm_conversations').select('*').eq('contact_id', contactId).order('last_message_at', { ascending: false }).limit(1).maybeSingle();
+  const { data } = await sb.from('crm_conversations').select('*').eq('contact_id', contactId).eq('instance_id', ctx.instanceId).order('last_message_at', { ascending: false }).limit(1).maybeSingle();
   if (data) return data;
   return must(await sb.from('crm_conversations').insert({ org_id: ctx.orgId, instance_id: ctx.instanceId, contact_id: contactId, status: 'open' }).select('*').single(), 'criar conversa');
 }

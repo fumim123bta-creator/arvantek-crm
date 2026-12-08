@@ -6,16 +6,18 @@ import { log } from './log.js';
 import { isConnected, getSock, jidForContact } from './wa.js';
 import { nowIso, sleep, randInt, localDate, localClock, timeToMin } from './util.js';
 
-const B = {
-  settings: null,
-  stages: [],            // ordenadas
-  stageById: new Map(),
-  stageByKey: new Map(),
-  stageByFlow: new Map(), // flow_id -> stage
-  behaviors: [],
-  behaviorByKey: new Map(),
-  ready: false,
-};
+// configuração de comportamento: uma por CONTA (cada conta tem suas etapas e comportamentos)
+const freshB = () => ({
+  settings: null, stages: [], stageById: new Map(), stageByKey: new Map(), stageByFlow: new Map(),
+  behaviors: [], behaviorByKey: new Map(), ready: false,
+});
+const B = new Proxy({}, {
+  get: (_, k) => (ctx.org.behavior ||= freshB())[k],
+  set: (_, k, v) => { (ctx.org.behavior ||= freshB())[k] = v; return true; },
+});
+// estado das rodadas: por NÚMERO (foto/chave) e por CONTA (resumo)
+const SJ = () => (ctx.sess.jobs ||= {});
+const OJ = () => ctx.org.jobs;
 
 export async function loadBehaviorConfig() {
   const [st, bh, cfg] = await Promise.all([
@@ -220,24 +222,23 @@ async function checkPhoto(contactId) {
     pix = await mark(contactId, behaviorFor('pix_blocked', B.stageByKey.get('pagamento')?.id ?? t.stage_id), { conversationId, evidence: { ...ev, pix_sent_at: t.pix_sent_at } });
   }
   if (novo || pix) {
-    await notifyMembers(`🚫 ${contact.name}: a foto de perfil sumiu${pix ? ' depois da chave Pix' : ''} (provável bloqueio).`, conversationId ? `/atendimento?conversa=${conversationId}` : null);
+    await notifyMembers(`${contact.name}: a foto de perfil sumiu${pix ? ' depois da chave Pix' : ''} (provável bloqueio).`, conversationId ? `/atendimento?conversa=${conversationId}` : null);
   }
 }
 
-let photoBusy = false;
-let lastRound = 0;
-/** Rodada calma: leads esperando resposta, no máximo N por rodada, com pausas aleatórias. */
+/** Rodada calma POR NÚMERO: leads esperando resposta, no máximo N por rodada, com pausas aleatórias. */
 export async function processPhotoChecks() {
-  if (!B.ready || !B.settings.photo_check_enabled || photoBusy || !isConnected()) return;
+  const J = SJ();
+  if (!B.ready || !B.settings.photo_check_enabled || J.photoBusy || !isConnected()) return;
   const every = Math.max(10, Number(B.settings.photo_check_interval_min || 30)) * 60_000;
-  if (Date.now() - lastRound < every) return;
-  photoBusy = true;
-  lastRound = Date.now();
+  if (Date.now() - (J.lastRound || 0) < every) return;
+  J.photoBusy = true;
+  J.lastRound = Date.now();
   try {
     const max = Math.max(1, Number(B.settings.photo_check_max_per_round || 20));
     const from = new Date(Date.now() - 48 * 3_600_000).toISOString();
     const { data: convs } = await sb.from('crm_conversations').select('contact_id,last_message_at,last_contact_message_at')
-      .eq('org_id', ctx.orgId).gte('last_message_at', from).order('last_message_at', { ascending: false }).limit(500);
+      .eq('org_id', ctx.orgId).eq('instance_id', ctx.instanceId).gte('last_message_at', from).order('last_message_at', { ascending: false }).limit(500);
     const waiting = (convs || []).filter((c) => c.contact_id && new Date(c.last_message_at) - new Date(c.last_contact_message_at) > 1000);
     const ids = [...new Set(waiting.map((c) => c.contact_id))];
     if (!ids.length) return;
@@ -251,24 +252,28 @@ export async function processPhotoChecks() {
       await checkPhoto(t.contact_id).catch((e) => log.warn('Foto:', e.message));
       await sleep(randInt(gap * 0.6, gap * 1.4));
     }
-  } finally { photoBusy = false; }
+  } finally { J.photoBusy = false; }
 }
 
-let pixBusy = false;
-/** Leads que receberam a chave há pouco: confere a foto com mais frequência (a cada ~5 min). */
+/** Leads que receberam a chave há pouco (neste número): confere a foto com mais frequência (a cada ~5 min). */
 export async function processPixWatch() {
-  if (!B.ready || !B.settings.photo_check_enabled || pixBusy || !isConnected()) return;
-  pixBusy = true;
+  const J = SJ();
+  if (!B.ready || !B.settings.photo_check_enabled || J.pixBusy || !isConnected()) return;
+  J.pixBusy = true;
   try {
     const winMs = Number(B.settings.pix_block_window_min || 60) * 60_000;
     const from = new Date(Date.now() - winMs).toISOString();
-    const { data } = await sb.from('crm_lead_tracking').select('contact_id,photo_checked_at').eq('org_id', ctx.orgId).gte('pix_sent_at', from).limit(30);
-    for (const t of data || []) {
+    const { data: all } = await sb.from('crm_lead_tracking').select('contact_id,photo_checked_at').eq('org_id', ctx.orgId).gte('pix_sent_at', from).limit(30);
+    const ids = (all || []).map((t) => t.contact_id);
+    const { data: mine } = ids.length ? await sb.from('crm_conversations').select('contact_id').eq('instance_id', ctx.instanceId).in('contact_id', ids) : { data: [] };
+    const here = new Set((mine || []).map((c) => c.contact_id));
+    const data = (all || []).filter((t) => here.has(t.contact_id));
+    for (const t of data) {
       if (t.photo_checked_at && Date.now() - new Date(t.photo_checked_at).getTime() < 4 * 60_000) continue;
       await checkPhoto(t.contact_id).catch((e) => log.warn('Foto (chave):', e.message));
       await sleep(randInt(8000, 20_000));
     }
-  } finally { pixBusy = false; }
+  } finally { J.pixBusy = false; }
 }
 
 /** Primeira foto logo que o lead chega (para depois saber se ela sumiu). */
@@ -368,22 +373,21 @@ export async function buildDailyReport(day) {
 }
 
 const fmt = (v) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
-let summaryBusy = false;
 export async function processDailySummary() {
-  if (!B.ready || !B.settings.summary_enabled || summaryBusy) return;
+  if (!B.ready || !B.settings.summary_enabled || OJ().summaryBusy) return;
   const tz = ctx.orgTz;
   const { minutes } = localClock(tz);
   if (minutes < timeToMin(B.settings.summary_time || '23:30')) return;
   const day = localDate(tz);
   const { data: ex } = await sb.from('crm_daily_reports').select('id,data').eq('org_id', ctx.orgId).eq('day', day).maybeSingle();
   if (ex && !ex.data?.partial) return;   // o resumo "oficial" do dia substitui um gerado antes pelo botão
-  summaryBusy = true;
+  OJ().summaryBusy = true;
   try {
     const data = await buildDailyReport(day);
     const { error } = await sb.from('crm_daily_reports').upsert({ org_id: ctx.orgId, day, data }, { onConflict: 'org_id,day' });
     if (error) return log.warn('Resumo diario:', error.message);
     const roas = data.roas != null ? ` · ROAS ${data.roas.toFixed(2).replace('.', ',')}` : '';
-    await notifyMembers(`📊 Resumo do dia: ${data.leads} leads · ${data.sales} vendas · ${fmt(data.revenue)} · lucro ${fmt(data.profit)}${roas}${data.stuck_stage ? ` · mais travaram em ${data.stuck_stage.name}` : ''}`, '/comportamento');
+    await notifyMembers(`Resumo do dia: ${data.leads} leads · ${data.sales} vendas · ${fmt(data.revenue)} · lucro ${fmt(data.profit)}${roas}${data.stuck_stage ? ` · mais travaram em ${data.stuck_stage.name}` : ''}`, '/comportamento');
     log.info(`Resumo diario de ${day} gerado.`);
-  } finally { summaryBusy = false; }
+  } finally { OJ().summaryBusy = false; }
 }

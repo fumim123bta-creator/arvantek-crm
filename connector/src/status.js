@@ -1,89 +1,123 @@
-// Status do conector (o que a tela "Conector do PC" do CRM mostra) + sinal de vida + contador diario.
+// Status de cada número (crm_instances.wa_*), sinal de vida e contador diário por número.
+// O número "principal" de cada conta também atualiza crm_connector_status (o cartão "Conector do PC" do CRM de hoje).
 import fs from 'node:fs';
-import { sb, ctx } from './db.js';
+import { sb } from './db.js';
 import { VERSION, STATE_FILE, TMP_DIR } from './config.js';
 import { log } from './log.js';
 import { localDate, nowIso } from './util.js';
+import { cur } from './scope.js';
 
-const current = { state: 'starting', qr: null, phone: null, push_name: null, error: null };
-let sentToday = 0;
-let sentDay = null;
-let limitWarning = null;
-
-// ---------- estado local (persistente entre reinicios, fica so no notebook)
+// ---------- estado local (fica só nesta máquina): por conta e por número
 fs.mkdirSync(TMP_DIR, { recursive: true });
+let fileCache = null;
+function readFile() {
+  if (fileCache) return fileCache;
+  try { fileCache = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { fileCache = {}; }
+  if (!fileCache.orgs) {
+    // formato antigo (1 conta só): guarda para a primeira conta que pedir
+    const { orgs, sessions, ...legacy } = fileCache;
+    fileCache = { orgs: {}, sessions: {}, legacy: Object.keys(legacy).length ? legacy : null };
+  }
+  return fileCache;
+}
+function saveFile() {
+  try { fs.writeFileSync(STATE_FILE, JSON.stringify(fileCache, null, 2)); } catch (e) { log.warn('estado local:', e.message); }
+}
+
+/** Estado local da conta atual (lastSaleAt, readAt, aiSince...). */
 export function readLocal() {
-  try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { return {}; }
+  const f = readFile();
+  const id = cur().org.orgId;
+  if (!f.orgs[id]) {
+    f.orgs[id] = f.legacy ? { ...f.legacy } : {};
+    if (f.legacy) { f.legacy = null; saveFile(); }
+  }
+  return f.orgs[id];
 }
 export function writeLocal(patch) {
-  const s = { ...readLocal(), ...patch };
-  try { fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2)); } catch (e) { log.warn('estado local:', e.message); }
+  const s = readLocal();
+  Object.assign(s, patch);
+  saveFile();
 }
 
-export async function initCounter() {
-  const { data } = await sb.from('crm_connector_status').select('sent_today, updated_at, last_seen').eq('org_id', ctx.orgId).maybeSingle();
-  const today = localDate(ctx.orgTz);
-  const local = readLocal();
-  sentDay = today;
-  sentToday = local.sentDay === today ? local.sentToday || 0 : 0;
-  // Se o banco mostra envios de hoje maiores (outro PC hoje), respeita.
-  if (data?.last_seen && localDate(ctx.orgTz) === new Intl.DateTimeFormat('en-CA', { timeZone: ctx.orgTz }).format(new Date(data.last_seen))) {
-    sentToday = Math.max(sentToday, data.sent_today || 0);
+// ---------- contador diário por número
+function sessLocal(sess) {
+  const f = readFile();
+  return (f.sessions[sess.instanceId] ||= {});
+}
+
+export function initCounter(sess, instRow) {
+  const today = localDate(sess.org.orgTz);
+  const l = sessLocal(sess);
+  sess.sentDay = today;
+  sess.sentToday = l.sentDay === today ? l.sentToday || 0 : 0;
+  if (instRow?.wa_last_seen && localDate(sess.org.orgTz) === new Intl.DateTimeFormat('en-CA', { timeZone: sess.org.orgTz }).format(new Date(instRow.wa_last_seen))) {
+    sess.sentToday = Math.max(sess.sentToday, instRow.wa_sent_today || 0);
   }
-  return data;
+  sess.limitWarning = null;
 }
 
-function rollDay() {
-  const today = localDate(ctx.orgTz);
-  if (today !== sentDay) { sentDay = today; sentToday = 0; limitWarning = null; }
+function rollDay(sess) {
+  const today = localDate(sess.org.orgTz);
+  if (today !== sess.sentDay) { sess.sentDay = today; sess.sentToday = 0; sess.limitWarning = null; }
 }
 
-export function getSentToday() { rollDay(); return sentToday; }
+export function getSentToday() { const s = cur().sess; rollDay(s); return s.sentToday; }
 export function countSent() {
-  rollDay();
-  sentToday += 1;
-  writeLocal({ sentDay, sentToday });
+  const s = cur().sess;
+  rollDay(s);
+  s.sentToday += 1;
+  Object.assign(sessLocal(s), { sentDay: s.sentDay, sentToday: s.sentToday });
+  saveFile();
 }
 export function setLimitWarning(w) {
-  if (w === limitWarning) return;
-  limitWarning = w;
+  const s = cur().sess;
+  if (w === s.limitWarning) return;
+  s.limitWarning = w;
   void setStatus({});
 }
 
-export async function setStatus(patch) {
-  Object.assign(current, patch);
-  rollDay();
-  const row = {
-    org_id: ctx.orgId,
-    instance_id: ctx.instanceId,
-    state: current.state,
-    qr: current.qr,
-    qr_expires_at: current.qr ? new Date(Date.now() + 20_000).toISOString() : null,
-    phone: current.phone,
-    push_name: current.push_name,
-    last_seen: nowIso(),
-    connector_version: VERSION,
-    error: current.error,
-    updated_at: nowIso(),
-    sent_today: sentToday,
-    limit_warning: limitWarning,
+const INSTANCE_STATUS = { connected: 'connected', qr: 'pending', connecting: 'pending', starting: 'pending', disconnected: 'disconnected', logged_out: 'disconnected' };
+
+/** Atualiza o status do número (e o cartão antigo da conta, se for o número principal). */
+export async function setStatus(patch, sess = cur().sess) {
+  Object.assign(sess.status, patch);
+  rollDay(sess);
+  const st = sess.status;
+  const now = nowIso();
+  const inst = {
+    wa_state: st.state, wa_qr: st.qr, wa_qr_expires_at: st.qr ? new Date(Date.now() + 20_000).toISOString() : null,
+    wa_push_name: st.push_name, wa_error: st.error, wa_last_seen: now, wa_sent_today: sess.sentToday,
+    status: INSTANCE_STATUS[st.state] || 'pending',
+    ...(st.state === 'connected' && st.phone ? { phone: st.phone } : {}),
   };
-  const { error } = await sb.from('crm_connector_status').upsert(row, { onConflict: 'org_id' });
-  if (error) log.warn('Status:', error.message);
+  const { error } = await sb.from('crm_instances').update(inst).eq('id', sess.instanceId);
+  if (error) log.warn('Status do numero:', error.message);
+  if (sess.isPrimary) {
+    const row = {
+      org_id: sess.org.orgId, instance_id: sess.instanceId, state: st.state, qr: st.qr,
+      qr_expires_at: inst.wa_qr_expires_at, phone: st.phone, push_name: st.push_name, last_seen: now,
+      connector_version: VERSION, error: st.error, updated_at: now, sent_today: sess.sentToday, limit_warning: sess.limitWarning,
+    };
+    const r = await sb.from('crm_connector_status').upsert(row, { onConflict: 'org_id' });
+    if (r.error) log.warn('Status da conta:', r.error.message);
+  }
 }
 
-export function getState() { return current.state; }
-
-/** Sinal de vida a cada 30 s (o CRM mostra "PC desligado" apos 90 s sem sinal). */
-export async function heartbeat() {
-  rollDay();
-  const { error } = await sb.from('crm_connector_status')
-    .update({ last_seen: nowIso(), sent_today: sentToday, limit_warning: limitWarning, connector_version: VERSION })
-    .eq('org_id', ctx.orgId);
-  if (error) log.warn('Sinal de vida:', error.message);
+/** Sinal de vida do número a cada 30 s (o CRM mostra "PC desligado" após 90 s sem sinal). */
+export async function heartbeat(sess = cur().sess) {
+  rollDay(sess);
+  const now = nowIso();
+  await sb.from('crm_instances').update({ wa_last_seen: now, wa_sent_today: sess.sentToday }).eq('id', sess.instanceId);
+  if (sess.isPrimary) {
+    const { error } = await sb.from('crm_connector_status')
+      .update({ last_seen: now, sent_today: sess.sentToday, limit_warning: sess.limitWarning, connector_version: VERSION })
+      .eq('org_id', sess.org.orgId);
+    if (error) log.warn('Sinal de vida:', error.message);
+  }
 }
 
-export async function setInstance(patch) {
-  const { error } = await sb.from('crm_instances').update(patch).eq('id', ctx.instanceId);
+export async function setInstance(patch, sess = cur().sess) {
+  const { error } = await sb.from('crm_instances').update(patch).eq('id', sess.instanceId);
   if (error) log.warn('Instancia:', error.message);
 }

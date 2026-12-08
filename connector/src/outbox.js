@@ -6,19 +6,25 @@ import { buildContent, touchConversation } from './send.js';
 import { pauseRunsForContact } from './flows.js';
 import { nowIso } from './util.js';
 import { onAgentMessage } from './behavior.js';
+import { inConversation } from './registry.js';
 
 const inFlight = new Set();
 const retryAt = new Map();
 const KIND = { audio: 'audio', image: 'image', video: 'video', document: 'document', sticker: 'sticker' };
 
+/** Uma vez por conta: cada mensagem da fila vai para o número da conversa (se ele rodar aqui). */
 export async function processOutbox() {
-  if (!isConnected()) return;
   const { data, error } = await sb.from('crm_outbox').select('*').eq('org_id', ctx.orgId).eq('status', 'queued').order('created_at').limit(30);
   if (error) return log.warn('Fila:', error.message);
   for (const row of data || []) void handleRow(row);
 }
 
 export async function handleRow(row) {
+  if (!row || row.status !== 'queued' || inFlight.has(row.id)) return;
+  return inConversation(row.conversation_id, row.org_id, () => handleRowHere(row));
+}
+
+async function handleRowHere(row) {
   if (!row || row.status !== 'queued' || inFlight.has(row.id) || !isConnected()) return;
   if ((retryAt.get(row.id) || 0) > Date.now()) return;
   inFlight.add(row.id);

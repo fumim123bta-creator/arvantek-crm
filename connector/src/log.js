@@ -4,6 +4,19 @@ import { LOG_DIR } from './config.js';
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
 
+/** Apaga logs com mais de 30 dias (no servidor o disco não pode encher). */
+function cleanOldLogs() {
+  try {
+    const limit = Date.now() - 30 * 86_400_000;
+    for (const f of fs.readdirSync(LOG_DIR)) {
+      const p = path.join(LOG_DIR, f);
+      if (f.endsWith('.log') && fs.statSync(p).mtimeMs < limit) fs.rmSync(p, { force: true });
+    }
+  } catch { /* opcional */ }
+}
+cleanOldLogs();
+setInterval(cleanOldLogs, 24 * 3_600_000).unref();
+
 function stamp() {
   return new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 }
