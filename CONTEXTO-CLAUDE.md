@@ -1,0 +1,66 @@
+# Contexto para o Claude (passagem do notebook para o PC) — leia antes de tudo
+
+Escrito em 10/12/2026 pelo Claude que trabalhou no notebook de 07/11 a 08/12/2026, enquanto o PC estava
+queimado. Este repositório (`github.com/fumim123bta-creator/arvantek-crm`) é o **conector de WhatsApp + os
+ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (projeto separado, com `CLAUDE.md` próprio).
+
+## Como o dono trabalha (preferências)
+- Português, linguagem simples; ele é leigo em terminal: comandos prontos, **um bloco por vez**,
+  nunca colar `ssh` junto com outros comandos.
+- **Mostrar o plano antes** de cada fase/mudança grande e esperar o OK.
+- **Banco**: nunca apagar/renomear nada; SQL sempre seguro para rodar 2 vezes e **mostrado inteiro no chat**
+  (ele copia e roda no SQL Editor do Supabase).
+- **Design**: nunca emoji como ícone/selo; só ícones SVG.
+- Não quebrar nada que já existe (atendimento, fluxos em canvas, LIXO/lista negra, CLIENTE/recompra,
+  vendas, meta-capi, financeiro, comportamentos).
+- No fim de cada fase: backup no GitHub + passo a passo numerado só do que ELE precisa fazer.
+
+## Infra
+- **Supabase**: projeto `sbmoyipfaepwwxjfdvur`, tabelas `crm_*`. Conta principal: "Eu-presa"
+  (`d772ea4e-ac80-42f6-83c2-9d72fc051d42`, operação solo, roda no PC/notebook).
+- **Site**: Hostgator `public_html/crm/` (arvantek.com.br/crm/). No ar hoje: `index-Cmp2Bhv7.js` =
+  build original + patches (`site/patches/`) + extensão (`site/extensao/`, arquivo `arv-comportamento-*.js`).
+  **Ao publicar um build novo do código-fonte, levar junto o que está nos patches/extensão** (senão some).
+- **Servidor (VPS Hostinger KVM1, Ubuntu 24.04)**: `root@2.24.80.61`. NÃO mexer no pm2 `ia-chave-lunar`
+  (porta 8081, `/opt/arvantek-ia`). O CRM usa `/opt/arvantek-crm/connector`, pm2 `crm-conector`,
+  saúde em `127.0.0.1:8090`. Acesso por chave SSH só do notebook (`~/.ssh/arvantek_vps`); no PC é preciso
+  autorizar uma chave nova (o dono roda: `ssh root@2.24.80.61` e depois o `echo "<chave pública>" >> ~/.ssh/authorized_keys`).
+- **Baileys 7.0.0-rc14**: usar `fetchLatestWaWebVersion()` no `makeWASocket` (sem isso, erro 405).
+
+## Conector v1.0 (pasta `connector/`) — o mesmo programa no PC e no servidor
+- `.env`: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `CONNECTOR_KIND=pc|server` (+ `CONNECTOR_NAME`, `HEALTH_PORT`).
+- **Uma sessão por número** (`src/wa.js`, classe `Session`), pasta `connector/sessions/<instance_id>`.
+- **Contexto** por conta/número com AsyncLocalStorage (`src/scope.js`); `ctx` (em `db.js`) lê a conta/número
+  atual, então todo o código de atendimento funciona para N contas/números.
+- **Onde roda**: `crm_instances.runner` (`pc`/`server`/`cloud`). Gerenciador em `src/index.js` assume só os
+  números do seu tipo, com **trava** (`crm_claim_instance` / `crm_release_instance`, lease de 90 s renovado a
+  cada 30 s) → um número nunca roda em dois conectores.
+- Conta "liderada" = conector que roda o número mais antigo da conta: só ele faz tarefas da conta
+  (comandos do CRM, lembretes, vendas, resumo diário, IA). `src/registry.js` leva cada conversa ao número dela.
+- Avisos (`src/alerts.js`): número desconectado/recusado e número sem conector → sino do CRM.
+- Status: `crm_instances.wa_*` por número; o número principal também atualiza `crm_connector_status`
+  (o cartão "Conector do PC" que o site de hoje mostra).
+- Utilitário: `node scripts/numeros.mjs` (listar / `novo "<conta>" "<nome>" server` / `mover <id> pc|server`).
+  Atualizar o servidor: `bash atualizar-servidor.sh` (a partir de uma máquina com a chave SSH).
+- Outras peças: fila `crm_outbox`, motor de fluxos (`flows.js`, lê `crm_flows.graph`), LIXO antes de tudo,
+  anti-ban (`crm_settings`), visualização ao abrir a conversa no CRM (`read.js`), comportamento (`behavior.js`),
+  notas de voz com ondinhas (waveform calculado com ffmpeg), troca automática de número recusado (403).
+
+## Banco: o que foi criado nestas semanas (SQLs em `site/sql/`)
+- `2026-11-15-nao-enviar-ao-meta.sql`: `crm_sales.skip_capi` + trigger que não cria o Purchase.
+- `2026-11-19-comportamento-dos-leads.sql`: etapas, comportamentos, marcações (`source` user/auto/ai,
+  `status` confirmed/suggested/rejected), acompanhamento do lead, configurações, resumos diários.
+- `crm_v3_fase1.sql`: `crm_connectors`, colunas `runner`/trava/`wa_*` em `crm_instances`, `crm_org_modules`,
+  `crm_alert_settings`.
+
+## IA local (já preparada, DESLIGADA)
+- `connector/src/ai.js`: quando `crm_behavior_settings.ai_enabled = true` (com `ai_provider` = ollama ou
+  lmstudio, `ai_url`, `ai_model`), a cada 5 min lê as mensagens da etapa atual de cada lead que falou e cria
+  **sugestões** de comportamento (`status='suggested'`, `source='ai'`, com confiança e motivo). O dono
+  confirma/recusa no chat (barra de comportamento). Ideia do dono: no futuro, a IA local no PC
+  (Ollama/LM Studio) avaliar as conversas sozinha — primeiro como sugestão.
+
+## Próximos passos
+1. `PENDENCIAS-PC.md` (telas da Fase 1 que precisam do código-fonte).
+2. Depois, Fases 2 a 7 do pedido "CRM v3" (produtos, webhooks, organização, gerenciador de anúncios,
+   trackeamento, equipe/disparo, agentes de IA, ligações), sempre com plano antes.
