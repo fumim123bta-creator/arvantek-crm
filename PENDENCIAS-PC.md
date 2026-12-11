@@ -1,4 +1,7 @@
-# O que falta da Fase 1 (precisa do código-fonte do CRM, no PC)
+# Fase 1 — CONCLUÍDA em 11/12/2026 (no PC)
+
+Feito: itens 1, 2, 3, 5, 6, 7 e 8 abaixo, e a tela do item 4. **Falta só o envio de e-mail dos avisos** (item 4),
+que precisa escolher um serviço de e-mail. A IA local também foi ligada (ver CONTEXTO-CLAUDE.md).
 
 Feito sem o PC (08/12/2026): banco (`site/sql/crm_v3_fase1.sql`), conector v1.0 multi-conta/multi-número
 (notebook e servidor), trava, avisos no sino, servidor instalado (`/opt/arvantek-crm`, pm2 `crm-conector`).

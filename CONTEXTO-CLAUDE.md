@@ -18,9 +18,9 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 ## Infra
 - **Supabase**: projeto `sbmoyipfaepwwxjfdvur`, tabelas `crm_*`. Conta principal: "Eu-presa"
   (`d772ea4e-ac80-42f6-83c2-9d72fc051d42`, operação solo, roda no PC/notebook).
-- **Site**: Hostgator `public_html/crm/` (arvantek.com.br/crm/). No ar hoje: `index-Cmp2Bhv7.js` =
-  build original + patches (`site/patches/`) + extensão (`site/extensao/`, arquivo `arv-comportamento-*.js`).
-  **Ao publicar um build novo do código-fonte, levar junto o que está nos patches/extensão** (senão some).
+- **Site**: Hostgator `public_html/crm/` (arvantek.com.br/crm/). Desde 11/12/2026 tudo o que era `site/patches/` e
+  `site/extensao/` está no código-fonte do PC (`Downloads\CRM - Arvantek`) — essas pastas ficam só como histórico, não usar mais.
+  Publicação pelo `publicar-site.bat` daquele projeto (FTPS).
 - **Servidor (VPS Hostinger KVM1, Ubuntu 24.04)**: `root@2.24.80.61`. NÃO mexer no pm2 `ia-chave-lunar`
   (porta 8081, `/opt/arvantek-ia`). O CRM usa `/opt/arvantek-crm/connector`, pm2 `crm-conector`,
   saúde em `127.0.0.1:8090`. Acesso por chave SSH só do notebook (`~/.ssh/arvantek_vps`); no PC é preciso
@@ -53,14 +53,18 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 - `crm_v3_fase1.sql`: `crm_connectors`, colunas `runner`/trava/`wa_*` em `crm_instances`, `crm_org_modules`,
   `crm_alert_settings`.
 
-## IA local (já preparada, DESLIGADA)
+## IA local (LIGADA desde 11/12/2026, conector 1.1.0)
 - `connector/src/ai.js`: quando `crm_behavior_settings.ai_enabled = true` (com `ai_provider` = ollama ou
   lmstudio, `ai_url`, `ai_model`), a cada 5 min lê as mensagens da etapa atual de cada lead que falou e cria
   **sugestões** de comportamento (`status='suggested'`, `source='ai'`, com confiança e motivo). O dono
   confirma/recusa no chat (barra de comportamento). Ideia do dono: no futuro, a IA local no PC
   (Ollama/LM Studio) avaliar as conversas sozinha — primeiro como sugestão.
+- Só o conector com `CONNECTOR_KIND=pc` roda a IA e o comando `ai_test` (botão "Testar conexão" no CRM, só para o dono).
+  No PC: LM Studio 0.4.30 (servidor em http://localhost:1234) com `qwen2.5-7b-instruct` (Q4_K_M) na RX 580 8 GB.
+  O LM Studio precisa estar aberto com o servidor ligado (aba Developer).
+- SQL: `site/sql/2026-12-11-comandos-ia.sql` (comandos `daily_report` e `ai_test` liberados).
 
 ## Próximos passos
-1. `PENDENCIAS-PC.md` (telas da Fase 1 que precisam do código-fonte).
+1. `PENDENCIAS-PC.md`: Fase 1 concluída em 11/12/2026, menos o envio de e-mail dos avisos.
 2. Depois, Fases 2 a 7 do pedido "CRM v3" (produtos, webhooks, organização, gerenciador de anúncios,
    trackeamento, equipe/disparo, agentes de IA, ligações), sempre com plano antes.
