@@ -5,7 +5,9 @@ import { sessions } from './registry.js';
 import { startRun } from './flows.js';
 import { readLocal, writeLocal } from './status.js';
 import { nowIso } from './util.js';
-import { onSale, loadBehaviorConfig, buildDailyReport } from './behavior.js';
+import { onSale, loadBehaviorConfig, buildDailyReport, behaviorSettings } from './behavior.js';
+import { testModel } from './ai.js';
+import { CONNECTOR_KIND } from './config.js';
 import { localDate } from './util.js';
 
 // ----- comandos enviados pelo CRM (botoes "Reiniciar conexao" / "Desconectar") — roda no conector líder da conta
@@ -23,6 +25,21 @@ export async function processCommands() {
       const mine = [...sessions.values()].filter((s) => s.org.orgId === ctx.orgId);
       if (c.command === 'restart') for (const s of mine) await s.start();          // reinicia os números da conta que rodam aqui
       else if (c.command === 'logout') await ctx.sess?.logout();                   // o cartão do CRM é do número principal
+      else if (c.command === 'ai_test') {
+        // Testar conexão com a IA local (só o conector do PC fala com o LM Studio/Ollama)
+        let result;
+        if (CONNECTOR_KIND !== 'pc') result = 'erro: a IA local roda no conector do seu PC, e o número principal desta conta está no servidor';
+        else {
+          try {
+            await loadBehaviorConfig();
+            const r = await testModel(behaviorSettings());
+            result = r.ok ? `ok: respondeu em ${(r.ms / 1000).toFixed(1)} s` : `erro: o modelo respondeu, mas fora do formato (${r.text})`;
+          } catch (e) {
+            result = `erro: ${e.name === 'TimeoutError' ? 'demorou mais de 2 minutos' : e.message}`;
+          }
+        }
+        await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
+      }
       else if (c.command === 'daily_report') {
         const day = localDate(ctx.orgTz);
         const data = { ...(await buildDailyReport(day)), partial: true };

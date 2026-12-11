@@ -30,6 +30,14 @@ async function askModel(settings, system, user) {
   return (await r.json()).message?.content || '';
 }
 
+/** "Testar conexão" do CRM: pergunta algo curto ao modelo e mede o tempo */
+export async function testModel(settings) {
+  if (!settings?.ai_model) throw new Error('Escolha o modelo nas configurações');
+  const t0 = Date.now();
+  const text = await askModel(settings, 'Responda só com JSON.', 'Responda exatamente {"ok":true}');
+  return { ms: Date.now() - t0, ok: !!parseJson(text)?.ok, text: String(text).slice(0, 80) };
+}
+
 function parseJson(text) {
   try { return JSON.parse(text); } catch { /* tenta achar o JSON dentro do texto */ }
   const m = String(text).match(/\{[\s\S]*\}/);
