@@ -24,6 +24,7 @@ const { schedulerTick, processRun } = await import('./flows.js');
 const { processCommands, processReminders, processSales, refreshCaches } = await import('./jobs.js');
 const behavior = await import('./behavior.js');
 const { processAI } = await import('./ai.js');
+const { processWebhooks } = await import('./webhooks.js');
 const seen = await import('./read.js');
 const { onNumberDisconnected, watchOffline } = await import('./alerts.js');
 const { loadIdentity, connectorHeartbeat } = await import('./identity.js');
@@ -154,6 +155,7 @@ every(OUTBOX_POLL_MS, () => forActiveOrgs(processOutbox));
 every(5_000, () => forLedOrgs(processCommands));
 every(60_000, () => forLedOrgs(processReminders));
 every(30_000, () => forLedOrgs(processSales));
+every(15_000, () => forLedOrgs(processWebhooks));                  // webhooks de saída (Configurações → Webhooks)
 every(60_000, () => forActiveOrgs(refreshCaches));
 // comportamento dos leads
 every(5 * 60_000, () => forLedOrgs(behavior.processNoReply));
