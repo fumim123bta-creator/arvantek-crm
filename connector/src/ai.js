@@ -9,7 +9,7 @@ import { nowIso } from './util.js';
 
 const MIN_CONFIDENCE = 0.6;
 
-async function askModel(settings, system, user) {
+export async function askModel(settings, system, user) {
   const base = String(settings.ai_url || 'http://localhost:11434').replace(/\/$/, '');
   const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
   const signal = AbortSignal.timeout(120_000);
@@ -77,6 +77,41 @@ export async function suggestForContact(contactId, conversationId) {
   return n;
 }
 
+// --------------------------------------------------------- termômetro do lead
+// Nota 0-100 pela conversa (últimas 40 mensagens). Só análise: grava em crm_lead_scores, nunca envia nada.
+const tempOf = (score) => (score >= 70 ? 'quente' : score >= 40 ? 'morno' : 'frio');
+
+export async function scoreContact(contactId, conversationId) {
+  const settings = behaviorSettings();
+  if (!settings?.ai_model) throw new Error('IA local sem modelo escolhido');
+  const { data: contact } = await sb.from('crm_contacts').select('trash').eq('id', contactId).maybeSingle();
+  if (!contact || contact.trash) return null;                 // LIXO: não vale a pena analisar
+  const { data: msgs } = await sb.from('crm_messages').select('sender,body,media_type,created_at')
+    .eq('conversation_id', conversationId).eq('internal', false).order('created_at', { ascending: false }).limit(40);
+  const list = (msgs || []).reverse();
+  const lastLead = [...list].reverse().find((m) => m.sender === 'contact');
+  if (!lastLead) return null;
+  const { count: bought } = await sb.from('crm_sales').select('id', { count: 'exact', head: true }).eq('contact_id', contactId);
+  const conversa = list.map((m) => `${m.sender === 'contact' ? 'Lead' : 'Atendente'}: ${(m.body || `[${m.media_type || 'mídia'}]`).slice(0, 400)}`).join('\n');
+
+  const system = 'Você avalia a chance de um lead comprar, lendo a conversa de vendas pelo WhatsApp. '
+    + 'Responda SOMENTE com JSON no formato {"nota":0,"motivo":"..."}. '
+    + 'nota: 0 a 100 (70+ = quente: pergunta preço, forma de pagamento, prazo, pede para fechar; '
+    + '40-69 = morno: interessado mas com dúvidas ou sem pressa; abaixo de 40 = frio: respostas curtas, sem interesse, sumiu ou recusou). '
+    + 'motivo: uma frase curta em português explicando a nota, citando o que o lead disse.';
+  const user = (bought ? 'Observação: este lead JÁ COMPROU antes.\n' : '') + `Conversa (mais antiga primeiro):\n${conversa}`;
+  const out = parseJson(await askModel(settings, system, user));
+  const score = Math.max(0, Math.min(100, Math.round(Number(out?.nota))));
+  if (!Number.isFinite(score)) throw new Error('a IA respondeu fora do formato');
+  const row = {
+    contact_id: contactId, org_id: ctx.orgId, score, temp: tempOf(score), reason: String(out?.motivo || '').slice(0, 300),
+    model: settings.ai_model, last_msg_at: lastLead.created_at, analyzed_at: nowIso(),
+  };
+  const { error } = await sb.from('crm_lead_scores').upsert(row, { onConflict: 'contact_id' });
+  if (error) throw new Error(`termômetro: ${error.message}`);
+  return row;
+}
+
 let busy = false;
 /** Roda a cada poucos minutos, só se a IA estiver ligada nas configurações. */
 export async function processAI() {
@@ -92,6 +127,10 @@ export async function processAI() {
       try {
         const n = await suggestForContact(c.contact_id, c.id);
         if (n) log.info(`IA sugeriu ${n} comportamento(s) para ${c.contact_id.slice(0, 8)}`);
+        if (settings.score_enabled !== false) {
+          const s = await scoreContact(c.contact_id, c.id);
+          if (s) log.info(`Termômetro: ${c.contact_id.slice(0, 8)} = ${s.score} (${s.temp})`);
+        }
       } catch (e) {
         log.warn('IA local:', e.message);
         break;                                   // IA fora do ar: tenta na próxima rodada

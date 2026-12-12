@@ -25,6 +25,7 @@ const { processCommands, processReminders, processSales, refreshCaches } = await
 const behavior = await import('./behavior.js');
 const { processAI } = await import('./ai.js');
 const { processWebhooks } = await import('./webhooks.js');
+const { processWeeklyReport } = await import('./weekly.js');
 const seen = await import('./read.js');
 const { onNumberDisconnected, watchOffline } = await import('./alerts.js');
 const { loadIdentity, connectorHeartbeat } = await import('./identity.js');
@@ -163,6 +164,7 @@ every(60_000, () => forSessions(behavior.processPhotoChecks));     // respeita o
 every(2 * 60_000, () => forSessions(behavior.processPixWatch));
 every(10 * 60_000, () => forLedOrgs(behavior.processTrash));
 every(60_000, () => forLedOrgs(behavior.processDailySummary));
+every(10 * 60_000, () => forLedOrgs(processWeeklyReport));          // relatório semanal (segunda, 7h)
 // IA local: só no conector do SEU PC (é lá que o LM Studio/Ollama roda) e só nas contas com a IA ligada
 if (CONNECTOR_KIND === 'pc') every(5 * 60_000, () => forLedOrgs(processAI));
 every(10_000, () => forSessions(seen.processSeen));                // visualização quando você abre a conversa no CRM

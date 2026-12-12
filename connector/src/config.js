@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 
 export const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
 export const SUPABASE_SECRET_KEY = (process.env.SUPABASE_SECRET_KEY || '').trim();

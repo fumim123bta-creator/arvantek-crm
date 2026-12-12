@@ -72,3 +72,9 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 ## Conector 1.3.0 (Fase 2, etapa 4)
 - Horário por dia: `crm_settings.hours_schedule` ({"1":["08:00","18:00"]}, 0 = domingo; vazio = usa hours_days/start/end). Função `isOpen` em `src/inbound.js`.
 - Distribuição: `crm_settings.distribution_mode` (off | round_robin) + `distribution_team_id`; `src/distribution.js` atribui a conversa nova (mesmo dono se o lead já tem conversa com alguém). SQL: `site/sql/2026-12-12-horario-e-distribuicao.sql`.
+
+## Conector 1.4.0 (termômetro e relatório semanal — só análise)
+- Termômetro: `scoreContact` em `src/ai.js` (roda no `processAI`, só PC, com `ai_enabled` e `score_enabled`); grava `crm_lead_scores`. Comando `ai_score` (args.contact_id).
+- Relatório semanal: `src/weekly.js`, a cada 10 min no líder; fecha a semana anterior na segunda a partir das 7h; comando `weekly_report` gera a semana atual (parcial). Avisa só no sininho.
+- IA local liga sozinha com o Windows: `ia-local/` (atalho na pasta Inicializar).
+- SQL: `site/sql/2026-12-12-termometro-e-relatorio-semanal.sql`.

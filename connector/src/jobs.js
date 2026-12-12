@@ -6,7 +6,8 @@ import { startRun } from './flows.js';
 import { readLocal, writeLocal } from './status.js';
 import { nowIso } from './util.js';
 import { onSale, loadBehaviorConfig, buildDailyReport, behaviorSettings } from './behavior.js';
-import { testModel } from './ai.js';
+import { testModel, scoreContact } from './ai.js';
+import { saveWeeklyReport, mondayOf } from './weekly.js';
 import { CONNECTOR_KIND } from './config.js';
 import { localDate } from './util.js';
 
@@ -45,6 +46,31 @@ export async function processCommands() {
         const data = { ...(await buildDailyReport(day)), partial: true };
         const { error } = await sb.from('crm_daily_reports').upsert({ org_id: ctx.orgId, day, data }, { onConflict: 'org_id,day' });
         await sb.from('crm_connector_commands').update({ result: error ? `erro: ${error.message}` : 'ok' }).eq('id', c.id);
+      }
+      else if (c.command === 'ai_score') {
+        // "Analisar de novo" no painel do lead (termômetro)
+        let result;
+        if (CONNECTOR_KIND !== 'pc') result = 'erro: a IA local roda no conector do seu PC';
+        else {
+          try {
+            await loadBehaviorConfig();
+            const { data: cv } = await sb.from('crm_conversations').select('id').eq('contact_id', c.args?.contact_id).order('last_message_at', { ascending: false }).limit(1);
+            const s = cv?.[0] ? await scoreContact(c.args.contact_id, cv[0].id) : null;
+            result = s ? `ok: ${s.score} (${s.temp})` : 'erro: sem mensagem do lead para analisar (ou está no LIXO)';
+          } catch (e) {
+            result = `erro: ${e.name === 'TimeoutError' ? 'a IA demorou mais de 2 minutos' : e.message}`;
+          }
+        }
+        await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
+      }
+      else if (c.command === 'weekly_report') {
+        // "Gerar agora": a semana atual até este momento (parcial)
+        let result = 'ok';
+        try {
+          await loadBehaviorConfig();
+          await saveWeeklyReport(mondayOf(localDate(ctx.orgTz)), true);
+        } catch (e) { result = `erro: ${e.message}`; }
+        await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
       }
       else await sb.from('crm_connector_commands').update({ result: 'comando desconhecido' }).eq('id', c.id);
     }

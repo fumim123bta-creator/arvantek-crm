@@ -296,7 +296,7 @@ export async function processTrash() {
 }
 
 // --------------------------------------------------------- resumo diário
-function dayBounds(tz, day) {
+export function dayBounds(tz, day) {
   // início do dia "day" no fuso tz, em UTC
   const guess = new Date(`${day}T00:00:00Z`);
   const off = new Date(guess.toLocaleString('en-US', { timeZone: tz })) - new Date(guess.toLocaleString('en-US', { timeZone: 'UTC' }));
