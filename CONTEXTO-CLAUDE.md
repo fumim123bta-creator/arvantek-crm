@@ -68,3 +68,7 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 1. `PENDENCIAS-PC.md`: Fase 1 concluída em 11/12/2026, menos o envio de e-mail dos avisos.
 2. Depois, Fases 2 a 7 do pedido "CRM v3" (produtos, webhooks, organização, gerenciador de anúncios,
    trackeamento, equipe/disparo, agentes de IA, ligações), sempre com plano antes.
+
+## Conector 1.3.0 (Fase 2, etapa 4)
+- Horário por dia: `crm_settings.hours_schedule` ({"1":["08:00","18:00"]}, 0 = domingo; vazio = usa hours_days/start/end). Função `isOpen` em `src/inbound.js`.
+- Distribuição: `crm_settings.distribution_mode` (off | round_robin) + `distribution_team_id`; `src/distribution.js` atribui a conversa nova (mesmo dono se o lead já tem conversa com alguém). SQL: `site/sql/2026-12-12-horario-e-distribuicao.sql`.

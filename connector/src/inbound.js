@@ -16,6 +16,7 @@ import { recordAgentMessage } from './send.js';
 import { onLeadMessage, startRun, pauseRunsForContact } from './flows.js';
 import * as behavior from './behavior.js';
 import { phoneKey, phoneVariants, formatPhone, norm, renderVars, localClock, timeToMin, nowIso } from './util.js';
+import { assignNewConversation } from './distribution.js';
 
 const silent = pino({ level: 'silent' });
 const IGNORE = new Set(['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'messageContextInfo', 'pollUpdateMessage', 'keepInChatMessage', 'pinInChatMessage', 'editedMessage']);
@@ -172,7 +173,8 @@ async function findOrCreateContact({ digits, jid, pushName, fromMe, blocked, ad 
 async function findOrCreateConversation(contactId) {
   const { data } = await sb.from('crm_conversations').select('*').eq('contact_id', contactId).eq('instance_id', ctx.instanceId).order('last_message_at', { ascending: false }).limit(1).maybeSingle();
   if (data) return data;
-  return must(await sb.from('crm_conversations').insert({ org_id: ctx.orgId, instance_id: ctx.instanceId, contact_id: contactId, status: 'open' }).select('*').single(), 'criar conversa');
+  const created = must(await sb.from('crm_conversations').insert({ org_id: ctx.orgId, instance_id: ctx.instanceId, contact_id: contactId, status: 'open' }).select('*').single(), 'criar conversa');
+  return assignNewConversation(created);
 }
 
 async function handleOne(m, type) {
@@ -276,15 +278,24 @@ async function handleOne(m, type) {
   await maybeOutOfHours(contact, conv);
 }
 
+/** Aberto agora? Usa o horário por dia (hours_schedule) se existir; senão o horário único antigo. */
+export function isOpen(s, weekday, minutes) {
+  const inRange = (a, b) => { const start = timeToMin(a), end = timeToMin(b); return end > start ? minutes >= start && minutes < end : minutes >= start || minutes < end; };
+  const sched = s.hours_schedule;
+  if (sched && typeof sched === 'object' && Object.keys(sched).length) {
+    const day = sched[String(weekday)];
+    return Array.isArray(day) && day.length === 2 && inRange(day[0], day[1]);
+  }
+  const days = s.hours_days?.length ? s.hours_days : [0, 1, 2, 3, 4, 5, 6];
+  return days.includes(weekday) && inRange(s.hours_start, s.hours_end);
+}
+
 /** Resposta automatica fora do horario (com intervalo minimo por contato). */
 async function maybeOutOfHours(contact, conv) {
   const s = ctx.settings;
   if (!s?.hours_enabled || !String(s.hours_reply || '').trim()) return;
   const { weekday, minutes } = localClock(s.hours_timezone || ctx.orgTz);
-  const days = s.hours_days?.length ? s.hours_days : [0, 1, 2, 3, 4, 5, 6];
-  const start = timeToMin(s.hours_start), end = timeToMin(s.hours_end);
-  const inTime = end > start ? minutes >= start && minutes < end : minutes >= start || minutes < end;
-  if (days.includes(weekday) && inTime) return;
+  if (isOpen(s, weekday, minutes)) return;
   if (contact.auto_reply_at && Date.now() - new Date(contact.auto_reply_at).getTime() < (s.hours_cooldown_h || 12) * 3_600_000) return;
 
   const body = renderVars(s.hours_reply, contact, ctx.orgTz);
