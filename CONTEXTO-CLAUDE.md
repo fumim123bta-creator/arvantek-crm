@@ -78,3 +78,7 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 - Relatório semanal: `src/weekly.js`, a cada 10 min no líder; fecha a semana anterior na segunda a partir das 7h; comando `weekly_report` gera a semana atual (parcial). Avisa só no sininho.
 - IA local liga sozinha com o Windows: `ia-local/` (atalho na pasta Inicializar).
 - SQL: `site/sql/2026-12-12-termometro-e-relatorio-semanal.sql`.
+
+## Conector 1.4.1 (QR)
+- Comandos por número: `crm_connector_commands.args.instance_id`; quem roda o número executa (`processSessionCommands` em `jobs.js`, a cada 4 s). `restart` e `logout` (= desconectar e gerar QR). O líder ignora comandos com instance_id.
+- Sessão estragada (badSession 500) agora guarda a sessão e gera QR sozinho, igual ao loggedOut.

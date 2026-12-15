@@ -139,8 +139,8 @@ export class Session {
       if (this.stopped) return;
       const code = lastDisconnect?.error?.output?.statusCode;
       const reason = DisconnectReason[code] || code || 'desconhecido';
-      if (code === DisconnectReason.loggedOut) {
-        this.log('warn', 'Numero DESCONECTADO (saiu pelo celular ou pelo CRM). Gerando QR novo...');
+      if (code === DisconnectReason.loggedOut || code === DisconnectReason.badSession) {
+        this.log('warn', code === DisconnectReason.badSession ? 'Sessao do WhatsApp estragada (codigo 500). Guardando e gerando QR novo...' : 'Numero DESCONECTADO (saiu pelo celular ou pelo CRM). Gerando QR novo...');
         this.archive();
         await setStatus({ state: 'logged_out', qr: null, phone: null, push_name: null, error: 'Numero desconectado' }, this);
         await setInstance({ status: 'disconnected', status_note: 'Desconectado' }, this);

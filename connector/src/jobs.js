@@ -17,7 +17,8 @@ export async function processCommands() {
   if (J.cmdBusy) return;
   J.cmdBusy = true;
   try {
-    const { data } = await sb.from('crm_connector_commands').select('*').eq('org_id', ctx.orgId).is('done_at', null).order('created_at');
+    // comandos de um número específico (args.instance_id) ficam para o conector que roda aquele número
+    const { data } = await sb.from('crm_connector_commands').select('*').eq('org_id', ctx.orgId).is('done_at', null).is('args->>instance_id', null).order('created_at');
     for (const c of data || []) {
       const old = Date.now() - new Date(c.created_at).getTime() > 10 * 60_000;
       await sb.from('crm_connector_commands').update({ done_at: nowIso(), result: old ? 'expirado' : 'ok' }).eq('id', c.id);
@@ -77,6 +78,28 @@ export async function processCommands() {
   } catch (e) {
     log.warn('Comandos:', e.message);
   } finally { J.cmdBusy = false; }
+}
+
+// ----- comandos de UM número (botões do cartão do número): roda em cada sessão deste conector
+export async function processSessionCommands() {
+  const sess = ctx.sess;
+  if (!sess?.instanceId || sess.cmdBusy) return;
+  sess.cmdBusy = true;
+  try {
+    const { data, error } = await sb.from('crm_connector_commands').select('id,command,created_at').eq('org_id', ctx.orgId).is('done_at', null)
+      .eq('args->>instance_id', sess.instanceId).order('created_at');
+    if (error) return;
+    for (const c of data || []) {
+      const old = Date.now() - new Date(c.created_at).getTime() > 10 * 60_000;
+      await sb.from('crm_connector_commands').update({ done_at: nowIso(), result: old ? 'expirado' : 'ok' }).eq('id', c.id);
+      if (old) continue;
+      sess.log('info', `Comando do CRM para este numero: ${c.command}`);
+      if (c.command === 'restart') await sess.start();
+      else if (c.command === 'logout') await sess.logout();       // desconecta e mostra QR novo
+    }
+  } catch (e) {
+    sess.log('warn', 'Comandos do numero:', e.message);
+  } finally { sess.cmdBusy = false; }
 }
 
 // ----- lembretes de follow-up (tarefas vencidas -> sino do CRM)
