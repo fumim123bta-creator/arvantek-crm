@@ -8,6 +8,7 @@ import { pickDelayMs, unitMs, renderVars, norm, sleep, nowIso } from './util.js'
 import { onFlowStart } from './behavior.js';
 import { inSession } from './scope.js';
 import { sessionForConversation, primarySessionOf } from './registry.js';
+import { cloudConfig, askCloud, parseJson } from './aicloud.js';
 
 export const ACTIVE = ['running', 'waiting', 'paused'];
 const busy = new Set();                // runs sendo executados agora (1 worker por lead)
@@ -301,6 +302,12 @@ async function execNode(run, flow, graph, node, speed) {
       return false;
     }
 
+    case 'ai_reply':
+      return aiReplyStep(run, node, speed, goNext);
+
+    case 'ai_route':
+      return aiRouteStep(run, node, goNext);
+
     case 'end':
       await finish(run, 'done', null, node.id);
       return true;
@@ -367,6 +374,110 @@ async function sendStep(run, node, speed) {
   });
 }
 
+// ------------------------------------------------------------------ IA (chave de API do dono)
+const AI_STYLE = 'Você responde um lead pelo WhatsApp em nome da empresa. Escreva em português do Brasil, curto e natural, como uma pessoa digitando no WhatsApp: sem markdown, sem títulos, no máximo 3 frases curtas. Não invente preços, prazos, links ou promessas que não estejam nas instruções; se não souber, diga que vai confirmar.';
+
+/** Últimas mensagens da conversa, no formato das APIs */
+async function chatHistory(run, limit = 30) {
+  const conv = await conversationFor(run);
+  const { data } = await sb.from('crm_messages').select('sender,body,media_type,created_at').eq('conversation_id', conv.id).eq('internal', false).order('created_at', { ascending: false }).limit(limit);
+  return (data || []).reverse().map((m) => ({ role: m.sender === 'contact' ? 'user' : 'assistant', text: m.body || `[${m.media_type || 'mídia'}]` }));
+}
+
+function leadFacts(c) {
+  const vars = Object.entries(c.flow_vars || {}).filter(([, v]) => v != null && String(v).trim()).map(([k, v]) => `${k}: ${String(v).slice(0, 120)}`);
+  return [`Nome do lead: ${c.name || 'não informado'}`, ...vars].join('\n');
+}
+
+async function aiError(run, node, e, goNext) {
+  const msg = e.name === 'TimeoutError' ? 'a IA demorou demais' : String(e.message || e);
+  log.warn(`Run ${run.id.slice(0, 8)} IA: ${msg}`);
+  const c = await loadContact(run.contact_id).catch(() => null);
+  const conv = await conversationFor(run).catch(() => null);
+  await notifyMembers(`A IA do fluxo não conseguiu ${node.type === 'ai_reply' ? 'responder' : 'decidir o caminho de'} ${c?.name || 'um lead'}: ${msg}`.slice(0, 300), conv ? `/atendimento?conversa=${conv.id}` : null).catch(() => {});
+  const handle = node.type === 'ai_reply' ? 'error' : 'other';
+  await event(run, node.id, 'branch', handle);
+  return goNext(handle, { note: `IA: ${msg}`.slice(0, 300) });
+}
+
+/** "IA responde": gera a resposta, envia com atraso + digitando; em modo conversa espera o lead e repete. */
+async function aiReplyStep(run, node, speed, goNext) {
+  const state = run.step_state || {};
+  const turns = state.turns || 0;
+  let text = state.aiText;
+  let done = state.aiDone;
+  if (text == null) {
+    try {
+      const cfg = await cloudConfig();
+      const contact = await loadContact(run.contact_id);
+      const history = await chatHistory(run);
+      const lastTurn = node.mode === 'chat' && turns + 1 >= Number(node.maxTurns || 6);
+      const system = [
+        renderVars(node.instructions || '', contact, ctx.orgTz),
+        '', AI_STYLE, '', leadFacts(contact),
+        '', 'Responda SÓ com JSON: {"resposta": "texto para enviar ao lead", "terminou": true ou false}. "terminou" = true quando o objetivo foi atingido, o lead encerrou a conversa ou precisa de uma pessoa da equipe. Se não houver nada a dizer, deixe "resposta" vazia.',
+        lastTurn ? 'Esta é a sua última resposta nesta conversa: feche de forma educada.' : '',
+      ].join('\n');
+      const out = parseJson(await askCloud(cfg, system, history, { json: true }));
+      if (!out || typeof out !== 'object') throw new Error('a IA respondeu fora do formato');
+      text = String(out.resposta ?? '').trim();
+      done = node.mode !== 'chat' || out.terminou === true || lastTurn;
+      run.step_state = { ...state, entered: node.id, turns, aiText: text, aiDone: done };
+      await updateRun(run.id, { step_state: run.step_state });
+    } catch (e) {
+      return aiError(run, node, e, goNext);
+    }
+  }
+  if (text) {
+    // envia como um bloco de texto normal (mesmo atraso, "digitando" e conferência do LIXO)
+    const sent = await sendStep(run, { ...node, type: 'send_text', variants: [text], presence: 'composing' }, speed);
+    if (sent === 'deferred' || sent === 'stopped') return true;
+  }
+  if (done) return goNext('next');
+  const amount = Number(node.amount || 0);
+  await updateRun(run.id, {
+    status: 'waiting',
+    wait_until: amount ? new Date(Date.now() + (amount * unitMs(node.unit || 'hours')) / speed).toISOString() : null,
+    step_state: { entered: node.id, turns: turns + (text ? 1 : 0) },
+  });
+  return true;
+}
+
+/** "IA orquestradora": lê a conversa, escolhe um caminho e guarda as variáveis pedidas. Não envia nada. */
+async function aiRouteStep(run, node, goNext) {
+  const routes = node.routes || [];
+  try {
+    const cfg = await cloudConfig();
+    const contact = await loadContact(run.contact_id);
+    const history = await chatHistory(run, 40);
+    const vars = (node.vars || []).filter(Boolean);
+    const conversa = history.map((m) => `${m.role === 'user' ? 'Lead' : 'Empresa'}: ${m.text}`).join('\n') || '(sem mensagens)';
+    const system = [
+      'Você analisa uma conversa de WhatsApp entre uma empresa e um lead e escolhe o próximo caminho do atendimento.',
+      node.instructions ? `Instruções do dono: ${renderVars(node.instructions, contact, ctx.orgTz)}` : '',
+      '', 'Caminhos possíveis:',
+      ...routes.map((r, i) => `${i + 1}. ${r.label}${r.hint ? ` (quando: ${r.hint})` : ''}`),
+      '0. Nenhum dos caminhos combina',
+      vars.length ? `\nTambém extraia da conversa, se o lead tiver dito: ${vars.join(', ')}. Use null quando não houver.` : '',
+      '', `Responda SÓ com JSON: {"caminho": número do caminho, "variaveis": {${vars.map((v) => `"${v}": "valor"`).join(', ')}}}`,
+    ].join('\n');
+    const out = parseJson(await askCloud(cfg, system, [{ role: 'user', text: `${leadFacts(contact)}\n\nConversa:\n${conversa}` }], { json: true, maxTokens: 300 }));
+    if (!out || typeof out !== 'object') throw new Error('a IA respondeu fora do formato');
+    const got = {};
+    for (const v of vars) {
+      const val = out.variaveis?.[v];
+      if (val != null && String(val).trim() && String(val).trim().toLowerCase() !== 'null') got[v] = String(val).trim().slice(0, 300);
+    }
+    if (Object.keys(got).length) await sb.from('crm_contacts').update({ flow_vars: { ...(contact.flow_vars || {}), ...got } }).eq('id', contact.id);
+    const route = routes[Number(out.caminho) - 1];
+    const handle = route ? `route:${route.id}` : 'other';
+    await event(run, node.id, 'branch', handle);
+    return goNext(handle);
+  } catch (e) {
+    return aiError(run, node, e, goNext);
+  }
+}
+
 async function enterWaiting(run, node, speed) {
   const amount = Number(node.amount || 0);
   await updateRun(run.id, {
@@ -388,6 +499,13 @@ export async function handleReply(run, text) {
   const edge = (h) => edgeTarget(graph, node.id, h);
   let handle = null;
 
+  if (node.type === 'ai_reply') {
+    // modo conversa: cada mensagem do lead gera a próxima resposta da IA no mesmo bloco
+    await event(run, node.id, 'reply', 'ai');
+    await updateRun(run.id, { status: 'running', wait_until: null, step_state: { entered: node.id, turns: run.step_state?.turns || 0 }, last_reply: text });
+    void processRun(run.id);
+    return;
+  }
   if (node.type === 'wait_reply') handle = 'replied';
   else if (node.type === 'capture') {
     const variable = String(node.variable || 'resposta').trim();

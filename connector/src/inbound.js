@@ -261,6 +261,11 @@ async function handleOne(m, type) {
   if (hadActive) return;                                  // fluxo em andamento: nao dispara gatilhos
 
   const { data: triggers } = await sb.from('crm_triggers').select('*').eq('org_id', ctx.orgId).eq('active', true);
+  // gatilho só vale para fluxo ATIVO (fluxo inativo nunca envia sozinho)
+  const ids = [...new Set((triggers || []).map((t) => t.flow_id).filter(Boolean))];
+  const { data: liveFlows } = ids.length ? await sb.from('crm_flows').select('id').in('id', ids).eq('active', true) : { data: [] };
+  const live = new Set((liveFlows || []).map((f) => f.id));
+  for (const t of triggers || []) if (!live.has(t.flow_id)) t.flow_id = null;
   const newContact = (triggers || []).find((t) => t.kind === 'new_contact' && t.flow_id);
   if (isNew && newContact) {
     await startRun({ flowId: newContact.flow_id, contactId: contact.id, conversationId: conv.id, origin: 'new_contact' });

@@ -82,3 +82,11 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 ## Conector 1.4.1 (QR)
 - Comandos por número: `crm_connector_commands.args.instance_id`; quem roda o número executa (`processSessionCommands` em `jobs.js`, a cada 4 s). `restart` e `logout` (= desconectar e gerar QR). O líder ignora comandos com instance_id.
 - Sessão estragada (badSession 500) agora guarda a sessão e gera QR sozinho, igual ao loggedOut.
+
+## 1.5.0 (16/12/2026) — IA na nuvem nos fluxos
+- SQL `site/sql/2026-12-16-ia-nuvem.sql`: `crm_ai_settings` (serviço/modelo/teste), `crm_ai_secrets` (chave; sem política, só service key lê),
+  função `crm_set_ai_key`, comando `ai_cloud_test`.
+- `connector/src/aicloud.js`: `askCloud` (OpenAI chat/completions, Anthropic /v1/messages, Gemini generateContent, só fetch), `listCloudModels`, `testCloud`.
+- `flows.js`: blocos `ai_reply` (gera JSON {resposta, terminou}, envia como texto com atraso/digitando; modo conversa espera o lead e repete até
+  maxTurns; saídas next/timeout/error) e `ai_route` (escolhe caminho, grava variáveis em flow_vars; saídas route:<id>/other). Erro avisa no sino.
+- `inbound.js`: gatilhos (contato novo/palavra) só iniciam fluxo ATIVO.

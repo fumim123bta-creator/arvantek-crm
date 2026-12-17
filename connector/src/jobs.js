@@ -7,6 +7,7 @@ import { readLocal, writeLocal } from './status.js';
 import { nowIso } from './util.js';
 import { onSale, loadBehaviorConfig, buildDailyReport, behaviorSettings } from './behavior.js';
 import { testModel, scoreContact } from './ai.js';
+import { testCloud } from './aicloud.js';
 import { saveWeeklyReport, mondayOf } from './weekly.js';
 import { CONNECTOR_KIND } from './config.js';
 import { localDate } from './util.js';
@@ -62,6 +63,11 @@ export async function processCommands() {
             result = `erro: ${e.name === 'TimeoutError' ? 'a IA demorou mais de 2 minutos' : e.message}`;
           }
         }
+        await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
+      }
+      else if (c.command === 'ai_cloud_test') {
+        // "Testar" em Configurações → IA (chave de API): qualquer conector líder pode testar
+        const result = await testCloud(ctx.orgId).catch((e) => `erro: ${e.message}`);
         await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
       }
       else if (c.command === 'weekly_report') {
