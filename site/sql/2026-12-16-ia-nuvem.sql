@@ -8,7 +8,7 @@
 -- 1) Configuração visível (sem a chave)
 create table if not exists public.crm_ai_settings (
   org_id       uuid primary key references public.crm_organizations(id) on delete cascade,
-  provider     text not null default 'openai' check (provider in ('openai', 'anthropic', 'gemini')),
+  provider     text not null default 'openai' check (provider in ('openai', 'anthropic', 'gemini', 'xai')),
   model        text,
   has_key      boolean not null default false,
   models       jsonb,                 -- modelos que a chave enxerga (preenchido no "Testar")

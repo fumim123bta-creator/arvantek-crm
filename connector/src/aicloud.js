@@ -1,4 +1,4 @@
-// IA NA NUVEM (chave de API do dono: OpenAI, Anthropic ou Google) para os blocos "IA responde" e
+// IA NA NUVEM (chave de API do dono: OpenAI, Anthropic, Google ou xAI/Grok) para os blocos "IA responde" e
 // "IA orquestradora". A chave fica em crm_ai_secrets (o site não lê; só este conector, com a chave secreta).
 // Só é usada dentro de fluxos que o dono montou e ligou.
 import { sb, ctx } from './db.js';
@@ -74,16 +74,17 @@ export async function askCloud(cfg, system, history, { json = false, maxTokens =
     }, 'Google');
     return (body.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
   }
-  // OpenAI
-  const body = await req('https://api.openai.com/v1/chat/completions', {
+  // OpenAI e xAI (Grok): mesmo formato de pedido (chat/completions)
+  const xai = cfg.provider === 'xai';
+  const body = await req(xai ? 'https://api.x.ai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.key}` },
     body: JSON.stringify({
       model: cfg.model,
       messages: [{ role: 'system', content: system }, ...msgs.map((m) => ({ role: m.role, content: m.text }))],
-      ...(json ? { response_format: { type: 'json_object' } } : {}),
+      ...(json && !xai ? { response_format: { type: 'json_object' } } : {}),
     }),
-  }, 'OpenAI');
+  }, xai ? 'xAI (Grok)' : 'OpenAI');
   return String(body.choices?.[0]?.message?.content || '').trim();
 }
 
@@ -96,6 +97,10 @@ export async function listCloudModels(cfg) {
   if (cfg.provider === 'gemini') {
     const b = await req('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': cfg.key } }, 'Google');
     return (b.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => String(m.name).replace(/^models\//, ''));
+  }
+  if (cfg.provider === 'xai') {
+    const b = await req('https://api.x.ai/v1/models', { headers: { authorization: `Bearer ${cfg.key}` } }, 'xAI (Grok)');
+    return (b.data || []).map((m) => m.id).filter((id) => !/image|imagine|embed|video/.test(id)).sort();
   }
   const b = await req('https://api.openai.com/v1/models', { headers: { authorization: `Bearer ${cfg.key}` } }, 'OpenAI');
   return (b.data || []).map((m) => m.id).filter((id) => /^(gpt|o\d|chatgpt)/.test(id) && !/audio|realtime|transcribe|tts|image|search/.test(id)).sort();
