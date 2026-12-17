@@ -8,6 +8,8 @@ import { nowIso } from './util.js';
 import { onSale, loadBehaviorConfig, buildDailyReport, behaviorSettings } from './behavior.js';
 import { testModel, scoreContact } from './ai.js';
 import { computeMemory } from './olheiro.js';
+import { generateProposals } from './assistant.js';
+import { analyzeIncident } from './incidents.js';
 import { testCloud } from './aicloud.js';
 import { saveWeeklyReport, mondayOf } from './weekly.js';
 import { CONNECTOR_KIND } from './config.js';
@@ -64,6 +66,23 @@ export async function processCommands() {
             result = `erro: ${e.name === 'TimeoutError' ? 'a IA demorou mais de 2 minutos' : e.message}`;
           }
         }
+        await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
+      }
+      else if (c.command === 'ai_proposals') {
+        // "Procurar melhorias agora" (IA local)
+        let result;
+        if (CONNECTOR_KIND !== 'pc') result = 'erro: a IA local roda no conector do seu PC';
+        else { try { const n = await generateProposals(); result = `ok: ${n} sugestão(ões) nova(s)`; } catch (e) { result = `erro: ${e.message}`; } }
+        await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
+      }
+      else if (c.command === 'incident_analyze') {
+        // "Analisar de novo" numa queda de número
+        let result;
+        try {
+          const { data: inc } = await sb.from('crm_number_incidents').select('*').eq('id', c.args?.incident_id).eq('org_id', ctx.orgId).maybeSingle();
+          if (!inc?.instance_id) result = 'erro: queda não encontrada';
+          else { await loadBehaviorConfig(); const r = await analyzeIncident(inc); result = r.status === 'pending' ? 'erro: a IA local não respondeu (o LM Studio está aberto?)' : 'ok: analisada'; }
+        } catch (e) { result = `erro: ${e.message}`; }
         await sb.from('crm_connector_commands').update({ result }).eq('id', c.id);
       }
       else if (c.command === 'olheiro_memory') {

@@ -81,7 +81,10 @@ const INSTANCE_STATUS = { connected: 'connected', qr: 'pending', connecting: 'pe
 
 /** Atualiza o status do número (e o cartão antigo da conta, se for o número principal). */
 export async function setStatus(patch, sess = cur().sess) {
+  const prev = sess.status.state;
   Object.assign(sess.status, patch);
+  // histórico de conexão e quedas (import tardio para não criar ciclo de imports)
+  if (patch.state && patch.state !== prev) void import('./incidents.js').then((m) => m.recordStateChange(sess, prev, patch.state, sess.status.error)).catch(() => {});
   rollDay(sess);
   const st = sess.status;
   const now = nowIso();

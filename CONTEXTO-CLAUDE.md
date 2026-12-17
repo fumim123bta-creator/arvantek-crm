@@ -99,3 +99,15 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 - `ailearn.js`: lições (`crm_ai_lessons`) e correções (`crm_ai_corrections`) entram também no termômetro (`scoreContact`) e no relatório semanal.
 - `transcribe.js`: whisper.cpp (whisper-cli + ggml-*.bin em `connector/whisper/`, fora do git); cache em tmp/transcricoes.json.
 - Privacidade: o Claude não lê mensagens nem textos dos fluxos do dono (ver CLAUDE.md do site); testes só com banco falso.
+
+## 1.7.0 (17/12/2026) — Conversa com a IA local, quedas dos números e sugestões
+- SQL `site/sql/2026-12-17-ia-conversa.sql`.
+- `incidents.js`: `recordStateChange` (chamado pelo `setStatus` com import tardio) grava `crm_instance_events`; `logged_out` sem `sess.manualLogoutAt`
+  (setado em `logout()`) cria `crm_number_incidents` + aviso; `connected` fecha a queda (`back_at`). No PC, `processIncidents` (1 min) calcula
+  `incidentStats` (envios 7 dias/24 h/por hora, subida repentina, bloqueios e em qual bloco, vendas 30 dias, quedas anteriores) e a IA comenta.
+  Comando `incident_analyze` (args.incident_id).
+- `assistant.js`: `processChat` (4 s) responde `crm_ai_chat` pendente com resumo da conta (`snapshot`, sem textos dos fluxos) + anotações;
+  linhas `ANOTAR:` viram `crm_ai_notes` (source chat) e `SUGERIR:` viram `crm_ai_proposals`. `processProposals` 1x/dia (ou comando `ai_proposals`)
+  usa também o roteiro dos fluxos ativos (só a IA local lê). `auto_approve_lessons` cria a lição direto.
+- Relatório semanal: `data.incidents` e linha das quedas no comentário da IA.
+- Transcrição: whisper.cpp b5907 (whisper-blas-bin-x64) em `connector/whisper/bin/Release/` + `ggml-small.bin` (fora do git).

@@ -205,6 +205,7 @@ export class Session {
 
   /** Desconectar pelo CRM: sai do WhatsApp se conectado; se não, guarda a sessão e mostra QR novo. */
   async logout() {
+    this.manualLogoutAt = Date.now();                // você pediu: não conta como queda
     if (this.connected) {
       try { await this.sock.logout(); return; } catch (e) { this.log('warn', 'logout:', e.message); }
     }

@@ -107,6 +107,11 @@ export async function buildWeeklyReport(weekStart) {
     trash, trash_total: lost.length, temps, products,
     stages: behaviorReady() ? stages().length : 0,
   };
+  // quedas de números na semana (a análise de cada uma fica em Números → Quedas)
+  const { data: incs } = await sb.from('crm_number_incidents').select('number_name,down_at,back_at,stats').eq('org_id', org)
+    .gte('down_at', start).lt('down_at', end).order('down_at');
+  data.incidents = (incs || []).map((i) => ({ name: i.number_name, down_at: i.down_at, back_at: i.back_at,
+    sent_24h: i.stats?.sent_24h ?? null, blocks_7d: i.stats?.blocks_7d ?? null, sudden: i.stats?.sudden ?? null }));
   data.ai_text = await aiComment(data).catch((e) => { log.warn('Relatório semanal (IA):', e.message); return null; });
   return data;
 }
@@ -125,6 +130,7 @@ async function aiComment(d) {
     `Vendas: ${d.sales} (${money(d.revenue)}); compradores entre os leads novos: ${d.new_buyers}`,
     `Foram para o LIXO: ${d.trash_total} (${Object.entries(d.trash).map(([k, v]) => `${k}: ${v}`).join(', ') || 'sem detalhes'})`,
     `Termômetro: ${d.temps.quente} quentes, ${d.temps.morno} mornos, ${d.temps.frio} frios`,
+    d.incidents?.length ? `Números que caíram: ${d.incidents.map((i) => `${i.name || '?'} (${i.sent_24h ?? '?'} envios nas 24 h antes, ${i.blocks_7d ?? '?'} bloqueios em 7 dias${i.sudden ? ', subida repentina' : ''})`).join('; ')}` : null,
     `Origens: ${Object.entries(d.origins).map(([k, v]) => `${k}: ${v.leads} leads, ${v.buyers} compraram`).join('; ') || 'nenhuma'}`,
   ].filter(Boolean).join('\n');
   const system = 'Você é um analista de vendas. Escreva em português do Brasil, em até 5 frases curtas e diretas, '
