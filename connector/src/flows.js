@@ -121,6 +121,9 @@ export async function activeRunsForContact(contactId) {
 
 /** Resposta manual sua (CRM ou celular) pausa o fluxo daquele lead. */
 export async function pauseRunsForContact(contactId, note = 'Pausado: você respondeu manualmente') {
+  // o Olheiro não age logo depois de uma resposta sua
+  await sb.from('crm_lead_tracking').upsert({ contact_id: contactId, org_id: ctx.orgId, manual_reply_at: nowIso(), updated_at: nowIso() }, { onConflict: 'contact_id' })
+    .then(({ error }) => error && log.warn('Olheiro (resposta manual):', error.message));
   const { data } = await sb.from('crm_flow_runs').update({ status: 'paused', note, updated_at: nowIso() })
     .eq('contact_id', contactId).in('status', ['running', 'waiting']).select('id');
   if (data?.length) log.info(`Fluxo pausado para o contato ${contactId.slice(0, 8)} (${note}).`);

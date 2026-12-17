@@ -12,3 +12,6 @@ connector/logs/
 connector/auth-*/
 connector/sessions/
 connector/conector-id.json
+
+# Transcricao de audio (programa e modelo baixados no PC)
+connector/whisper/

@@ -90,3 +90,12 @@ ajustes no site publicado**. O código-fonte React/Vite do CRM fica no PC (proje
 - `flows.js`: blocos `ai_reply` (gera JSON {resposta, terminou}, envia como texto com atraso/digitando; modo conversa espera o lead e repete até
   maxTurns; saídas next/timeout/error) e `ai_route` (escolhe caminho, grava variáveis em flow_vars; saídas route:<id>/other). Erro avisa no sino.
 - `inbound.js`: gatilhos (contato novo/palavra) só iniciam fluxo ATIVO.
+
+## 1.6.0 (17/12/2026) — Olheiro (IA local escolhendo a próxima ação)
+- SQL `site/sql/2026-12-17-olheiro.sql`. Só roda no conector do PC (`processOlheiro` a cada 10 s, `processMemory` 1x/dia, comando `olheiro_memory`).
+- `olheiro.js`: espera `wait_seconds` após a última mensagem do lead (janela de 30 min), travas (LIXO, fluxo rodando, resposta manual recente via
+  `crm_lead_tracking.manual_reply_at` gravado em `pauseRunsForContact`, mesmo fluxo < X h, máximo automático/dia), ping da IA em 10 s,
+  prompt com etapa/ações/comportamentos/último fluxo/termômetro/memória/lições/correções; JSON {acao,confianca,motivo,alerta}.
+- `ailearn.js`: lições (`crm_ai_lessons`) e correções (`crm_ai_corrections`) entram também no termômetro (`scoreContact`) e no relatório semanal.
+- `transcribe.js`: whisper.cpp (whisper-cli + ggml-*.bin em `connector/whisper/`, fora do git); cache em tmp/transcricoes.json.
+- Privacidade: o Claude não lê mensagens nem textos dos fluxos do dono (ver CLAUDE.md do site); testes só com banco falso.

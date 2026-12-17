@@ -5,6 +5,7 @@ import { log } from './log.js';
 import { localDate, localClock, nowIso } from './util.js';
 import { behaviorSettings, behaviorReady, stages, behaviors, dayBounds } from './behavior.js';
 import { askModel } from './ai.js';
+import { lessonsFor, correctionsFor, lessonsBlock } from './ailearn.js';
 import { CONNECTOR_KIND } from './config.js';
 
 const addDays = (day, n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -129,7 +130,10 @@ async function aiComment(d) {
   const system = 'Você é um analista de vendas. Escreva em português do Brasil, em até 5 frases curtas e diretas, '
     + 'o que chamou atenção na semana e 1 ou 2 sugestões práticas de melhoria. Use só os números fornecidos; não invente dados. '
     + 'Responda SOMENTE com JSON {"texto":"..."}.';
-  const raw = await askModel(s, system, facts);
+  const fixes = (await correctionsFor('relatorio', 6)).filter((c) => c.note)
+    .map((c) => `- Semana ${c.week_start || '?'}: ${c.note}`).join('\n');
+  const learned = [lessonsBlock(await lessonsFor('relatorio')), fixes ? `Correções do dono em relatórios anteriores (não repita esses erros):\n${fixes}` : ''].filter(Boolean).join('\n\n');
+  const raw = await askModel(s, system, learned ? `${learned}\n\n${facts}` : facts);
   try { return String(JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0] || raw).texto || '').slice(0, 1200) || null; } catch { return String(raw).slice(0, 1200); }
 }
 

@@ -6,13 +6,15 @@ import { log } from './log.js';
 import { behaviorReady, behaviorSettings, stages, behaviors, getTracking, mark } from './behavior.js';
 import { readLocal, writeLocal } from './status.js';
 import { nowIso } from './util.js';
+import { lessonsFor, correctionsFor, lessonsBlock, scoreExamples } from './ailearn.js';
+import { transcribe } from './transcribe.js';
 
 const MIN_CONFIDENCE = 0.6;
 
-export async function askModel(settings, system, user) {
+export async function askModel(settings, system, user, { timeoutMs = 120_000 } = {}) {
   const base = String(settings.ai_url || 'http://localhost:11434').replace(/\/$/, '');
   const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
-  const signal = AbortSignal.timeout(120_000);
+  const signal = AbortSignal.timeout(timeoutMs);
   if (settings.ai_provider === 'lmstudio') {
     // LM Studio (servidor compatível com OpenAI, normalmente http://localhost:1234)
     const r = await fetch(`${base}/v1/chat/completions`, {
@@ -30,6 +32,18 @@ export async function askModel(settings, system, user) {
   return (await r.json()).message?.content || '';
 }
 
+/** A IA local está de pé? (responde em até 10 s; guarda o "sim" por 1 min) */
+let pingOk = 0;
+export async function pingModel(settings) {
+  if (Date.now() - pingOk < 60_000) return true;
+  const base = String(settings.ai_url || 'http://localhost:11434').replace(/\/$/, '');
+  try {
+    const r = await fetch(settings.ai_provider === 'lmstudio' ? `${base}/v1/models` : `${base}/api/tags`, { signal: AbortSignal.timeout(10_000) });
+    if (r.ok) { pingOk = Date.now(); return true; }
+  } catch { /* fora do ar */ }
+  return false;
+}
+
 /** "Testar conexão" do CRM: pergunta algo curto ao modelo e mede o tempo */
 export async function testModel(settings) {
   if (!settings?.ai_model) throw new Error('Escolha o modelo nas configurações');
@@ -38,7 +52,7 @@ export async function testModel(settings) {
   return { ms: Date.now() - t0, ok: !!parseJson(text)?.ok, text: String(text).slice(0, 80) };
 }
 
-function parseJson(text) {
+export function parseJson(text) {
   try { return JSON.parse(text); } catch { /* tenta achar o JSON dentro do texto */ }
   const m = String(text).match(/\{[\s\S]*\}/);
   try { return m ? JSON.parse(m[0]) : null; } catch { return null; }
@@ -86,26 +100,38 @@ export async function scoreContact(contactId, conversationId) {
   if (!settings?.ai_model) throw new Error('IA local sem modelo escolhido');
   const { data: contact } = await sb.from('crm_contacts').select('trash').eq('id', contactId).maybeSingle();
   if (!contact || contact.trash) return null;                 // LIXO: não vale a pena analisar
-  const { data: msgs } = await sb.from('crm_messages').select('sender,body,media_type,created_at')
+  const { data: msgs } = await sb.from('crm_messages').select('id,sender,body,media_type,media_path,created_at')
     .eq('conversation_id', conversationId).eq('internal', false).order('created_at', { ascending: false }).limit(40);
   const list = (msgs || []).reverse();
   const lastLead = [...list].reverse().find((m) => m.sender === 'contact');
   if (!lastLead) return null;
   const { count: bought } = await sb.from('crm_sales').select('id', { count: 'exact', head: true }).eq('contact_id', contactId);
-  const conversa = list.map((m) => `${m.sender === 'contact' ? 'Lead' : 'Atendente'}: ${(m.body || `[${m.media_type || 'mídia'}]`).slice(0, 400)}`).join('\n');
+  const lines = [];
+  for (const m of list) {
+    let text = m.body || `[${m.media_type || 'mídia'}]`;
+    if (m.media_type === 'audio' && m.sender === 'contact') {
+      const t = await transcribe(m).catch(() => null);
+      text = t ? `[áudio] ${t}` : '[áudio não transcrito]';
+    }
+    lines.push(`${m.sender === 'contact' ? 'Lead' : 'Atendente'}: ${String(text).slice(0, 400)}`);
+  }
+  const conversa = lines.join('\n');
+  // o que você ensinou: lições e correções do termômetro
+  const learned = [lessonsBlock(await lessonsFor('termometro')), scoreExamples(await correctionsFor('termometro'))].filter(Boolean).join('\n\n');
 
   const system = 'Você avalia a chance de um lead comprar, lendo a conversa de vendas pelo WhatsApp. '
     + 'Responda SOMENTE com JSON no formato {"nota":0,"motivo":"..."}. '
     + 'nota: 0 a 100 (70+ = quente: pergunta preço, forma de pagamento, prazo, pede para fechar; '
     + '40-69 = morno: interessado mas com dúvidas ou sem pressa; abaixo de 40 = frio: respostas curtas, sem interesse, sumiu ou recusou). '
     + 'motivo: uma frase curta em português explicando a nota, citando o que o lead disse.';
-  const user = (bought ? 'Observação: este lead JÁ COMPROU antes.\n' : '') + `Conversa (mais antiga primeiro):\n${conversa}`;
+  const user = (learned ? `${learned}\n\n` : '') + (bought ? 'Observação: este lead JÁ COMPROU antes.\n' : '') + `Conversa (mais antiga primeiro):\n${conversa}`;
   const out = parseJson(await askModel(settings, system, user));
   const score = Math.max(0, Math.min(100, Math.round(Number(out?.nota))));
   if (!Number.isFinite(score)) throw new Error('a IA respondeu fora do formato');
   const row = {
     contact_id: contactId, org_id: ctx.orgId, score, temp: tempOf(score), reason: String(out?.motivo || '').slice(0, 300),
     model: settings.ai_model, last_msg_at: lastLead.created_at, analyzed_at: nowIso(),
+    corrected_temp: null, corrected_at: null, corrected_by: null,       // mensagem nova: volta a valer a IA (já com as correções)
   };
   const { error } = await sb.from('crm_lead_scores').upsert(row, { onConflict: 'contact_id' });
   if (error) throw new Error(`termômetro: ${error.message}`);
