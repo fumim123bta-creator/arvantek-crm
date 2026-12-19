@@ -47,7 +47,7 @@ async function snapshot() {
   for (const r of runs.data || []) { const x = runsBy.get(r.flow_id) || { n: 0, done: 0 }; x.n += 1; if (r.status === 'done') x.done += 1; runsBy.set(r.flow_id, x); }
   const now = Date.now();
   const lines = [
-    `Hoje: ${localDate(ctx.orgTz)}.`,
+    `Hoje: ${br(localDate(ctx.orgTz))} (${weekday(localDate(ctx.orgTz))}). Ontem: ${br(dayList()[1])}.`,
     `Últimos 30 dias: ${leads.count ?? '?'} leads novos; ${sales.n} vendas (${money(sales.total)}); despesas ${money(exp.total)}; resultado ${money(sales.total - exp.total)}.`,
     'Semanas recentes: ' + ((weeks.data || []).map((w) => `${w.week_start}: ${w.data?.leads ?? 0} leads, ${w.data?.sales ?? 0} vendas, ${money(w.data?.revenue)}`).join('; ') || 'sem relatório'),
     'Números de WhatsApp no CRM: ' + ((inst.data || []).map((i) => `${i.name} (${i.wa_state || '?'}, ${i.wa_sent_today ?? 0} envios hoje, no CRM há ${Math.round((now - Date.parse(i.created_at)) / (24 * H))} dias)`).join('; ') || 'nenhum'),
@@ -79,6 +79,102 @@ async function snapshot() {
   return text;
 }
 
+
+// ---------- Números por dia (14 dias), por número de WhatsApp. Só contagens, sem textos. ----------
+const DAYS = 14;
+const dayOf = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: ctx.orgTz }).format(new Date(iso));
+const br = (d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+const WEEK = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const weekday = (d) => WEEK[new Date(`${d}T12:00:00Z`).getUTCDay()];
+
+async function pages(build) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await build().range(from, from + 999);
+    if (error) return out;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) return out;
+  }
+}
+
+/** Mapa dia -> { leads, vendas, receita, despesas, envios, recebidas, por número }. */
+async function dailyStats() {
+  const fromIso = new Date(Date.now() - (DAYS + 1) * 24 * H).toISOString();
+  const fromDay = dayOf(fromIso);
+  const [contacts, sales, exps, msgs, inst] = await Promise.all([
+    pages(() => sb.from('crm_contacts').select('id,created_at').eq('org_id', ctx.orgId).eq('is_test', false).gte('created_at', fromIso).order('created_at')),
+    pages(() => sb.from('crm_sales').select('contact_id,amount,sold_at').eq('org_id', ctx.orgId).gte('sold_at', fromIso).order('sold_at')),
+    pages(() => sb.from('crm_expenses').select('amount,spent_at').eq('org_id', ctx.orgId).gte('spent_at', fromDay).order('spent_at')),
+    pages(() => sb.from('crm_messages').select('conversation_id,sender,created_at').eq('org_id', ctx.orgId).eq('internal', false).gte('created_at', fromIso).order('created_at')),
+    sb.from('crm_instances').select('id,name').eq('org_id', ctx.orgId),
+  ]);
+  const instName = new Map((inst.data || []).map((i) => [i.id, i.name]));
+  // conversa -> número, e contato -> número (para dizer de qual número veio o lead e a venda)
+  const convIds = [...new Set(msgs.map((m) => m.conversation_id))];
+  const contactIds = [...new Set([...contacts.map((c) => c.id), ...sales.map((x) => x.contact_id).filter(Boolean)])];
+  const convInst = new Map(); const contactInst = new Map();
+  for (let i = 0; i < convIds.length; i += 150) {
+    const { data } = await sb.from('crm_conversations').select('id,contact_id,instance_id').in('id', convIds.slice(i, i + 150));
+    for (const c of data || []) { convInst.set(c.id, c.instance_id); if (c.contact_id && c.instance_id) contactInst.set(c.contact_id, c.instance_id); }
+  }
+  const missing = contactIds.filter((id) => !contactInst.has(id));
+  for (let i = 0; i < missing.length; i += 150) {
+    const { data } = await sb.from('crm_conversations').select('contact_id,instance_id').in('contact_id', missing.slice(i, i + 150));
+    for (const c of data || []) if (c.instance_id && !contactInst.has(c.contact_id)) contactInst.set(c.contact_id, c.instance_id);
+  }
+  const days = new Map();
+  const get = (d) => { if (!days.has(d)) days.set(d, { leads: 0, sales: 0, revenue: 0, exp: 0, sent: 0, recv: 0, nums: new Map() }); return days.get(d); };
+  const num = (d, instId) => {
+    const name = instName.get(instId) || 'sem número'; const x = get(d);
+    if (!x.nums.has(name)) x.nums.set(name, { leads: 0, sales: 0, revenue: 0, sent: 0 });
+    return x.nums.get(name);
+  };
+  for (const c of contacts) { const d = dayOf(c.created_at); get(d).leads += 1; num(d, contactInst.get(c.id)).leads += 1; }
+  for (const v of sales) {
+    const d = dayOf(v.sold_at); const a = Number(v.amount || 0);
+    get(d).sales += 1; get(d).revenue += a;
+    const n = num(d, contactInst.get(v.contact_id)); n.sales += 1; n.revenue += a;
+  }
+  for (const e of exps) get(String(e.spent_at).slice(0, 10)).exp += Number(e.amount || 0);
+  for (const m of msgs) {
+    const d = dayOf(m.created_at);
+    if (m.sender === 'agent') { get(d).sent += 1; num(d, convInst.get(m.conversation_id)).sent += 1; } else if (m.sender === 'contact') get(d).recv += 1;
+  }
+  return days;
+}
+
+function dayLine(d, x, label) {
+  const nums = [...(x?.nums || new Map()).entries()].filter(([, v]) => v.leads || v.sales || v.sent)
+    .map(([k, v]) => `${k}: ${v.leads} leads, ${v.sent} envios, ${v.sales} vendas (${money(v.revenue)})`).join('; ');
+  if (!x) return `${br(d)} ${weekday(d)}${label}: sem movimento.`;
+  return `${br(d)} ${weekday(d)}${label}: ${x.leads} leads novos, ${x.sales} vendas (${money(x.revenue)}), despesas ${money(x.exp)}, resultado ${money(x.revenue - x.exp)}, ${x.sent} mensagens enviadas, ${x.recv} recebidas${nums ? ` | por número: ${nums}` : ''}`;
+}
+
+const dayList = () => Array.from({ length: DAYS }, (_, i) => dayOf(new Date(Date.now() - i * 24 * H).toISOString()));
+const labelOf = (d, today, yest) => (d === today ? ' (hoje)' : d === yest ? ' (ontem)' : '');
+
+async function dailyText() {
+  const J = ctx.org.jobs;
+  if (J.daily && Date.now() - J.daily.at < 10 * 60_000) return J.daily;
+  const stats = await dailyStats();
+  const list = dayList(); const [today, yest] = list;
+  const text = list.map((d) => dayLine(d, stats.get(d), labelOf(d, today, yest))).join('\n');
+  J.daily = { at: Date.now(), text, stats };
+  return J.daily;
+}
+
+/** Dias que a pergunta cita (hoje, ontem, anteontem, "dia 18", 18/12). */
+function daysAsked(q) {
+  const t = String(q).toLowerCase();
+  const list = dayList(); const out = new Set();
+  if (/\bhoje\b/.test(t)) out.add(list[0]);
+  if (/\banteontem\b/.test(t)) out.add(list[2]);
+  else if (/\bontem\b/.test(t)) out.add(list[1]);
+  for (const m of t.matchAll(/\b(\d{1,2})\/(\d{1,2})\b/g)) { const hit = list.find((d) => +d.slice(8, 10) === +m[1] && +d.slice(5, 7) === +m[2]); if (hit) out.add(hit); }
+  for (const m of t.matchAll(/\bdia\s+(\d{1,2})\b/g)) { const hit = list.find((d) => +d.slice(8, 10) === +m[1]); if (hit) out.add(hit); }
+  return [...out].sort();
+}
+
 const KIND = { licao: 'lesson', 'lição': 'lesson', lesson: 'lesson', funil: 'flow', fluxo: 'flow', flow: 'flow', audio: 'audio', 'áudio': 'audio', ajuste: 'adjust', adjust: 'adjust' };
 
 async function addProposal(p, auto) {
@@ -107,9 +203,12 @@ async function assistantSettings() {
 
 const CHAT_SYSTEM = `Você é a IA local da operação de vendas pelo WhatsApp do dono desta conta. Você conversa só com o dono, nunca com leads, e não envia mensagens.
 Responda em português do Brasil, direto e curto, usando os números do resumo abaixo. Nunca invente números: se faltar dado, diga qual falta e faça UMA pergunta ao dono.
+Responda exatamente o que foi perguntado. Se a pergunta for sobre um dia ou período (hoje, ontem, dia 18, esta semana), use a tabela POR DIA e o bloco DIA PEDIDO; NÃO repita o resumo de 30 dias.
+Se o dono corrigir ou explicar a pergunta anterior, responda de novo a pergunta anterior com essa correção.
 Quando fizer conta (lucro, custo por número, quanto rendeu um tipo de lead), mostre a conta em uma linha.
-Se o dono contar um fato da operação que o sistema não sabe (quantos números aquecidos tem no estoque, campanha caiu, custo de um número, tempo de aquecimento), acrescente no final uma linha:
+Só use ANOTAR quando o dono AFIRMAR, com as palavras dele na mensagem atual, um fato da operação que o sistema não sabe (quantos números aquecidos tem no estoque, campanha caiu, custo de um número, tempo de aquecimento), acrescente no final uma linha:
 ANOTAR: <o fato em uma frase curta, com a data de hoje se fizer sentido>
+Nunca anote pergunta, correção, dedução sua ou algo que já está no resumo. Na dúvida, não anote.
 Se tiver uma ideia concreta de melhoria, acrescente no final uma linha por ideia:
 SUGERIR: <licao|funil|audio|ajuste> | <título curto> | <o texto: a lição, o roteiro do funil em mensagens numeradas, o roteiro falado do áudio ou o ajuste> | <motivo com números>`;
 
@@ -127,16 +226,31 @@ function parseTags(text) {
   return { text: keep.join('\n').trim(), notes, props };
 }
 
+/** A anotação só vale se tiver palavras que o dono escreveu na mensagem (o modelo às vezes inventa). */
+const STOP = new Set(['para', 'como', 'mais', 'esse', 'essa', 'isso', 'desde', 'hoje', 'ontem', 'estou', 'está', 'tenho', 'temos', 'numero', 'número', 'usando', 'quando', 'sobre', 'muito', 'agora']);
+const words = (t) => String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]{4,}/g) || [];
+function saidByOwner(note, said) {
+  const mine = new Set(words(said));
+  const hits = words(note).filter((w) => !STOP.has(w) && mine.has(w));
+  return words(said).length >= 4 && hits.length >= 2;
+}
+
 async function answer(msg, ai) {
   const t0 = Date.now();
   const { data: hist } = await sb.from('crm_ai_chat').select('role,text').eq('org_id', ctx.orgId).eq('status', 'done')
     .lt('created_at', msg.created_at).order('created_at', { ascending: false }).limit(12);
   const history = (hist || []).reverse().map((m) => `${m.role === 'user' ? 'Dono' : 'IA'}: ${clip(m.text, 600)}`).join('\n');
-  const user = [`RESUMO DA CONTA\n${await snapshot()}`, history ? `CONVERSA ATÉ AQUI\n${history}` : '', `PERGUNTA DO DONO\n${msg.text}`].filter(Boolean).join('\n\n');
-  const raw = await askModel(ai, CHAT_SYSTEM, user, { timeoutMs: 240_000 });
+  const daily = await dailyText();
+  const asked = daysAsked(msg.text);
+  const list = dayList();
+  const focus = asked.map((d) => dayLine(d, daily.stats.get(d), labelOf(d, list[0], list[1]))).join('\n');
+  const user = [`RESUMO DA CONTA\n${await snapshot()}`, `POR DIA (últimos ${DAYS} dias, mais recente primeiro)\n${daily.text}`,
+    history ? `CONVERSA ATÉ AQUI\n${history}` : '', focus ? `DIA PEDIDO\n${focus}` : '', `PERGUNTA DO DONO\n${msg.text}`].filter(Boolean).join('\n\n');
+  const raw = await askModel(ai, CHAT_SYSTEM, user, { timeoutMs: 240_000, json: false });
   const { text, notes, props } = parseTags(raw);
   const extra = [];
   for (const n of notes) {
+    if (!saidByOwner(n, msg.text)) { log.info('IA: anotação ignorada (o dono não disse isso)'); continue; }
     const { error } = await sb.from('crm_ai_notes').insert({ org_id: ctx.orgId, text: n, source: 'chat', created_by: msg.created_by });
     if (!error) extra.push(`Anotei: ${n}`);
   }

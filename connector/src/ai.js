@@ -11,7 +11,7 @@ import { transcribe } from './transcribe.js';
 
 const MIN_CONFIDENCE = 0.6;
 
-export async function askModel(settings, system, user, { timeoutMs = 120_000 } = {}) {
+export async function askModel(settings, system, user, { timeoutMs = 120_000, json = true } = {}) {
   const base = String(settings.ai_url || 'http://localhost:11434').replace(/\/$/, '');
   const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
   const signal = AbortSignal.timeout(timeoutMs);
@@ -26,7 +26,7 @@ export async function askModel(settings, system, user, { timeoutMs = 120_000 } =
   }
   const r = await fetch(`${base}/api/chat`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal,
-    body: JSON.stringify({ model: settings.ai_model, messages, stream: false, format: 'json', options: { temperature: 0 } }),
+    body: JSON.stringify({ model: settings.ai_model, messages, stream: false, ...(json ? { format: 'json' } : {}), options: { temperature: 0 } }),
   });
   if (!r.ok) throw new Error(`Ollama ${r.status}`);
   return (await r.json()).message?.content || '';
