@@ -126,6 +126,7 @@ export class Session {
       this.wasConnected = true;
       this.backoff = 2000;
       this.refusals = 0;
+      this.serverErrors = 0;
       const phone = String(this.sock.user?.id || '').split(':')[0].split('@')[0];
       const name = this.sock.user?.name || this.sock.user?.verifiedName || null;
       this.log('info', `WhatsApp CONECTADO: ${phone} (${name || 'sem nome'})`);
@@ -139,7 +140,12 @@ export class Session {
       if (this.stopped) return;
       const code = lastDisconnect?.error?.output?.statusCode;
       const reason = DisconnectReason[code] || code || 'desconhecido';
-      if (code === DisconnectReason.loggedOut || code === DisconnectReason.badSession) {
+      // 500 ("badSession") é erro do servidor do WhatsApp, não sessão estragada: reconecta mantendo a sessão.
+      // Com esta versão da biblioteca ele aparece a cada ~50 min. Só desiste depois de 5 seguidos sem conseguir conectar.
+      const giveUp = code === DisconnectReason.badSession && (this.serverErrors = (this.serverErrors || 0) + 1) >= 5;
+      if (code === DisconnectReason.badSession && !giveUp) this.log('info', `WhatsApp fechou a conexao (erro do servidor, codigo 500). Reconectando sem perder a sessao (tentativa ${this.serverErrors}).`);
+      if (code === DisconnectReason.loggedOut || giveUp) {
+        this.serverErrors = 0;
         this.log('warn', code === DisconnectReason.badSession ? 'Sessao do WhatsApp estragada (codigo 500). Guardando e gerando QR novo...' : 'Numero DESCONECTADO (saiu pelo celular ou pelo CRM). Gerando QR novo...');
         this.archive();
         await setStatus({ state: 'logged_out', qr: null, phone: null, push_name: null, error: 'Numero desconectado' }, this);
